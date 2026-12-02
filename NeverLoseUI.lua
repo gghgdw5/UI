@@ -242,6 +242,477 @@ if getcustomasset then
 	end);
 end;
 
+NeverLose.CloseAllDropdowns = function()
+	if NeverLose.ActiveDropdowns then
+		for lib in next, NeverLose.ActiveDropdowns do
+			pcall(function() lib.SetFrameRender(false) end);
+		end;
+	end;
+	NeverLose.ActiveDropdowns = {};
+	NeverLose.IsMosueOverOtherFrame = false;
+end;
+
+NeverLose.Theme = "dark";
+NeverLose.__themeCache = nil;
+NeverLose.__charOverrides = {};
+
+function NeverLose:SetSnow(on, amount)
+	NeverLose.SnowOn = on and true or false;
+	if amount then NeverLose.SnowAmount = tonumber(amount) or NeverLose.SnowAmount end;
+	if NeverLose.__snowConn then pcall(function() NeverLose.__snowConn:Disconnect() end); NeverLose.__snowConn = nil end;
+	if NeverLose.__snowGui then pcall(function() NeverLose.__snowGui:Destroy() end); NeverLose.__snowGui = nil end;
+	if not NeverLose.SnowOn then return end;
+	local gui = Instance.new("ScreenGui");
+	gui.Name = NeverLose.RandomString();
+	gui.IgnoreGuiInset = true;
+	gui.ResetOnSpawn = false;
+	gui.DisplayOrder = -1;
+	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling;
+	gui.Parent = CoreGui;
+	NeverLose.__snowGui = gui;
+	local flakes = {};
+	local cam0 = workspace.CurrentCamera;
+	local vp = (cam0 and cam0.ViewportSize) or Vector2.new(1280, 720);
+	for i = 1, math.clamp(math.floor(NeverLose.SnowAmount or 55), 10, 200) do
+		local f = Instance.new("Frame");
+		f.BackgroundColor3 = Color3.fromRGB(242, 246, 255);
+		f.BackgroundTransparency = math.random(45, 78) / 100;
+		f.BorderSizePixel = 0;
+		local side = math.random(2, 4);
+		f.Size = UDim2.fromOffset(side, side);
+		f.Position = UDim2.fromOffset(math.random(0, math.floor(vp.X)), math.random(0, math.floor(vp.Y)));
+		f.Parent = gui;
+		local uc = Instance.new("UICorner");
+		uc.CornerRadius = UDim.new(1, 0);
+		uc.Parent = f;
+		flakes[i] = { obj = f, speed = math.random(14, 42), phase = math.random(0, 628) / 100, amp = math.random(3, 12) };
+	end;
+	NeverLose.__snowConn = RunService.RenderStepped:Connect(function(dt)
+		if not NeverLose.__snowGui then return end;
+		local cam = workspace.CurrentCamera;
+		local v = (cam and cam.ViewportSize) or vp;
+		local t = os.clock();
+		for _, fl in ipairs(flakes) do
+			local o = fl.obj;
+			if o and o.Parent then
+				local p = o.Position;
+				local y = p.Y.Offset + fl.speed * dt;
+				local x = p.X.Offset + math.sin(t * 1.1 + fl.phase) * fl.amp * dt * 2.5;
+				if y > v.Y + 6 then
+					y = -6;
+					x = math.random(0, math.floor(v.X));
+				end;
+				if x < -6 then x = v.X end;
+				if x > v.X + 6 then x = 0 end;
+				o.Position = UDim2.fromOffset(x, y);
+			end;
+		end;
+	end);
+end;
+
+do
+	local function isGray(c)
+		return (math.max(c.R, c.G, c.B) - math.min(c.R, c.G, c.B)) < 0.08;
+	end;
+	local function lum(c)
+		return 0.299 * c.R + 0.587 * c.G + 0.114 * c.B;
+	end;
+	local function lightBg(c)
+		local l = lum(c);
+		local nl = math.clamp(0.925 + l * 0.28, 0, 1);
+		return Color3.new(nl, nl, math.clamp(nl + 0.012, 0, 1));
+	end;
+	local function lightFg(c)
+		local l = lum(c);
+		local nl = math.clamp(0.10 + (1 - l) * 0.24, 0, 1);
+		return Color3.new(nl, nl, math.clamp(nl + 0.015, 0, 1));
+	end;
+	local function collect()
+		local list = {};
+		local root = NeverLose.ScreenGui;
+		if not root then return list end;
+		for _, d in ipairs(root:GetDescendants()) do
+			if d:IsA("GuiObject") then
+				local e = { obj = d };
+				if d:IsA("Frame") or d:IsA("ScrollingFrame") or d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("ImageLabel") or d:IsA("ImageButton") then
+					if isGray(d.BackgroundColor3) then e.bg = d.BackgroundColor3 end;
+				end;
+				if (d:IsA("TextLabel") or d:IsA("TextButton")) and isGray(d.TextColor3) then
+					e.fg = d.TextColor3;
+				end;
+				if d:IsA("ImageLabel") or d:IsA("ImageButton") then
+					if isGray(d.ImageColor3) then e.img = d.ImageColor3 end;
+				end;
+				local st = d:FindFirstChildOfClass("UIStroke");
+				if st and isGray(st.Color) then e.st = st; e.stc = st.Color end;
+				if e.bg or e.fg or e.st then table.insert(list, e) end;
+			end;
+		end;
+		return list;
+	end;
+	function NeverLose:SetTheme(mode, instant)
+		local light = (mode == "light");
+		NeverLose.Theme = light and "light" or "dark";
+		NeverLose.__themeCache = NeverLose.__themeCache or collect();
+		local list = NeverLose.__themeCache;
+		local info = TweenInfo.new(instant and 0.01 or 0.34, Enum.EasingStyle.Quad, Enum.EasingDirection.Out);
+		task.spawn(function()
+			local batch = 0;
+			for _, e in ipairs(list) do
+				local obj = e.obj;
+				if obj and obj.Parent then
+					local bgTarget = e.bg and (light and lightBg(e.bg) or e.bg);
+					local fgTarget = e.fg and (light and lightFg(e.fg) or e.fg);
+					local imgTarget = e.img and (light and lightFg(e.img) or e.img);
+					local stTarget = e.stc and (light and lightBg(e.stc) or e.stc);
+					pcall(function()
+						if bgTarget then TweenService:Create(obj, info, { BackgroundColor3 = bgTarget }):Play() end;
+						if fgTarget then TweenService:Create(obj, info, { TextColor3 = fgTarget }):Play() end;
+						if imgTarget then TweenService:Create(obj, info, { ImageColor3 = imgTarget }):Play() end;
+						if stTarget and e.st then TweenService:Create(e.st, info, { Color = stTarget }):Play() end;
+					end);
+				end;
+				batch = batch + 1;
+				if batch % 120 == 0 then task.wait() end;
+			end;
+		end);
+		local mark = NeverLose.ThemeMark;
+		if mark and mark.Parent then
+			pcall(function()
+				mark.Image = light and "rbxassetid://127937900721571" or "rbxassetid://84997869213448";
+			end);
+		end;
+	end;
+end;
+
+function NeverLose:BuildCharacterModel(parent, Tab)
+	local holder = Instance.new("Frame");
+	holder.Name = "WraithCharacterModel";
+	holder.BackgroundTransparency = 1;
+	holder.Size = UDim2.new(1, -5, 0, 470);
+	holder.LayoutOrder = -1000000;
+	holder.ZIndex = 9;
+	holder.Parent = parent;
+
+	local lMark = Instance.new("TextLabel");
+	lMark.BackgroundTransparency = 1;
+	lMark.Position = UDim2.new(0, 2, 0, 2);
+	lMark.Size = UDim2.fromOffset(20, 16);
+	lMark.Font = Enum.Font.GothamMedium;
+	lMark.TextSize = 12;
+	lMark.TextXAlignment = Enum.TextXAlignment.Left;
+	lMark.TextColor3 = Color3.fromRGB(150, 154, 170);
+	lMark.Text = "L";
+	lMark.ZIndex = 10;
+	lMark.Parent = holder;
+
+	local rMark = Instance.new("TextLabel");
+	rMark.BackgroundTransparency = 1;
+	rMark.AnchorPoint = Vector2.new(1, 0);
+	rMark.Position = UDim2.new(1, -2, 0, 2);
+	rMark.Size = UDim2.fromOffset(20, 16);
+	rMark.Font = Enum.Font.GothamMedium;
+	rMark.TextSize = 12;
+	rMark.TextXAlignment = Enum.TextXAlignment.Right;
+	rMark.TextColor3 = Color3.fromRGB(150, 154, 170);
+	rMark.Text = "R";
+	rMark.ZIndex = 10;
+	rMark.Parent = holder;
+
+	local fig = Instance.new("Frame");
+	fig.Name = "R6";
+	fig.AnchorPoint = UDim2.new(0.5, 0, 0, 0);
+	fig.Position = UDim2.new(0.5, 0, 0, 20);
+	fig.Size = UDim2.fromOffset(250, 320);
+	fig.BackgroundTransparency = 1;
+	fig.ZIndex = 10;
+	fig.Parent = holder;
+
+	local panel = Instance.new("Frame");
+	panel.Name = "Panel";
+	panel.BackgroundColor3 = Color3.fromRGB(20, 22, 27);
+	panel.BackgroundTransparency = 0.4;
+	panel.BorderSizePixel = 0;
+	panel.Position = UDim2.new(0, 0, 0, 348);
+	panel.Size = UDim2.new(1, 0, 0, 116);
+	panel.ZIndex = 10;
+	panel.Parent = holder;
+	local pc = Instance.new("UICorner");
+	pc.CornerRadius = UDim.new(0, 9);
+	pc.Parent = panel;
+	local pst = Instance.new("UIStroke");
+	pst.Color = Color3.fromRGB(45, 48, 58);
+	pst.Transparency = 0.45;
+	pst.Parent = panel;
+
+	local ptitle = Instance.new("TextLabel");
+	ptitle.BackgroundTransparency = 1;
+	ptitle.Position = UDim2.new(0, 12, 0, 6);
+	ptitle.Size = UDim2.new(1, -24, 0, 15);
+	ptitle.Font = Enum.Font.GothamMedium;
+	ptitle.TextSize = 12;
+	ptitle.TextXAlignment = Enum.TextXAlignment.Left;
+	ptitle.TextColor3 = Color3.fromRGB(236, 234, 248);
+	ptitle.Text = "выбери часть тела";
+	ptitle.ZIndex = 11;
+	ptitle.Parent = panel;
+
+	local shape = {
+		{ name = "Head",      part = "Head",      px = 102, py = 0,   w = 46,  h = 46,  r = 5 },
+		{ name = "Left Arm",  part = "Left Arm",  px = 4,   py = 58,  w = 46,  h = 130, r = 5 },
+		{ name = "Torso",     part = "Torso",     px = 58,  py = 58,  w = 134, h = 130, r = 5 },
+		{ name = "Right Arm", part = "Right Arm", px = 200, py = 58,  w = 46,  h = 130, r = 5 },
+		{ name = "Left Leg",  part = "Left Leg",  px = 70,  py = 196, w = 50,  h = 124, r = 5 },
+		{ name = "Right Leg", part = "Right Leg", px = 130, py = 196, w = 50,  h = 124, r = 5 },
+	};
+
+	local acc = NeverLose.AccentColor;
+	local strokes = {};
+	local buttons = {};
+	local selected = nil;
+
+	local function applyPart(partName)
+		local o = NeverLose.__charOverrides[partName];
+		if not o then return end;
+		local ch = LocalPlayer and LocalPlayer.Character;
+		local p = ch and ch:FindFirstChild(partName);
+		if not (p and p:IsA("BasePart")) then return end;
+		if o.t then pcall(function() p.Transparency = o.t end) end;
+		if o.c then pcall(function() p.Color = o.c end) end;
+		if o.s then
+			o.base = o.base or p.Size;
+			pcall(function() p.Size = o.base * o.s end);
+		end;
+	end;
+
+	local function applyAll()
+		for partName in next, NeverLose.__charOverrides do
+			applyPart(partName);
+		end;
+	end;
+
+	if LocalPlayer then
+		LocalPlayer.CharacterAdded:Connect(function()
+			task.wait(1);
+			applyAll();
+		end);
+	end;
+
+	local function miniSlider(y, labelText, minV, maxV, getV, setV)
+		local row = Instance.new("Frame");
+		row.BackgroundTransparency = 1;
+		row.Position = UDim2.new(0, 12, 0, y);
+		row.Size = UDim2.new(1, -24, 0, 30);
+		row.ZIndex = 11;
+		row.Parent = panel;
+
+		local lbl = Instance.new("TextLabel");
+		lbl.BackgroundTransparency = 1;
+		lbl.Position = UDim2.new(0, 0, 0, 1);
+		lbl.Size = UDim2.fromOffset(74, 12);
+		lbl.Font = Enum.Font.Gotham;
+		lbl.TextSize = 10;
+		lbl.TextXAlignment = Enum.TextXAlignment.Left;
+		lbl.TextColor3 = Color3.fromRGB(158, 154, 176);
+		lbl.Text = labelText;
+		lbl.ZIndex = 12;
+		lbl.Parent = row;
+
+		local val = Instance.new("TextLabel");
+		val.BackgroundTransparency = 1;
+		val.AnchorPoint = Vector2.new(1, 0);
+		val.Position = UDim2.new(1, 0, 0, 1);
+		val.Size = UDim2.fromOffset(46, 12);
+		val.Font = Enum.Font.Gotham;
+		val.TextSize = 10;
+		val.TextXAlignment = Enum.TextXAlignment.Right;
+		val.TextColor3 = acc;
+		val.Text = "";
+		val.ZIndex = 12;
+		val.Parent = row;
+
+		local track = Instance.new("Frame");
+		track.BackgroundColor3 = Color3.fromRGB(48, 51, 64);
+		track.BackgroundTransparency = 0.25;
+		track.BorderSizePixel = 0;
+		track.Position = UDim2.new(0, 0, 0, 20);
+		track.Size = UDim2.new(1, 0, 0, 4);
+		track.ZIndex = 12;
+		track.Parent = row;
+		local tc = Instance.new("UICorner");
+		tc.CornerRadius = UDim.new(1, 0);
+		tc.Parent = track;
+
+		local fill = Instance.new("Frame");
+		fill.BackgroundColor3 = acc;
+		fill.BorderSizePixel = 0;
+		fill.Size = UDim2.new(0, 0, 1, 0);
+		fill.ZIndex = 13;
+		fill.Parent = track;
+		local fc = Instance.new("UICorner");
+		fc.CornerRadius = UDim.new(1, 0);
+		fc.Parent = fill;
+
+		local hold = false;
+		local function paint(v)
+			local a = math.clamp((v - minV) / (maxV - minV), 0, 1);
+			TweenService:Create(fill, TweenInfo.new(0.08), { Size = UDim2.new(a, 0, 1, 0) }):Play();
+			val.Text = string.format("%.2f", v);
+		end;
+		local function fromX(x)
+			local a = math.clamp((x - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1);
+			return minV + (maxV - minV) * a;
+		end;
+		local function upd(x)
+			local v = fromX(x);
+			paint(v);
+			setV(v);
+		end;
+		paint(getV());
+		track.InputBegan:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				hold = true;
+				upd(input.Position.X);
+			end;
+		end);
+		UserInputService.InputChanged:Connect(function(input)
+			if hold and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+				upd(input.Position.X);
+			end;
+		end);
+		UserInputService.InputEnded:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				hold = false;
+			end;
+		end);
+		return { paint = paint };
+	end;
+
+	local sliders = {};
+
+	local COLOR_SET = {
+		Color3.fromRGB(255, 255, 255), Color3.fromRGB(226, 228, 236), Color3.fromRGB(120, 124, 140),
+		Color3.fromRGB(30, 32, 40), Color3.fromRGB(232, 90, 90), Color3.fromRGB(240, 160, 80),
+		Color3.fromRGB(240, 214, 122), Color3.fromRGB(120, 200, 130), Color3.fromRGB(90, 190, 220),
+		Color3.fromRGB(90, 120, 230), Color3.fromRGB(160, 110, 240), Color3.fromRGB(240, 130, 190),
+	};
+
+	local swatchRow = Instance.new("Frame");
+	swatchRow.BackgroundTransparency = 1;
+	swatchRow.Position = UDim2.new(0, 12, 0, 84);
+	swatchRow.Size = UDim2.new(1, -24, 0, 18);
+	swatchRow.ZIndex = 11;
+	swatchRow.Parent = panel;
+	local sl = Instance.new("UIListLayout");
+	sl.FillDirection = Enum.FillDirection.Horizontal;
+	sl.Padding = UDim.new(0, 4);
+	sl.SortOrder = Enum.SortOrder.LayoutOrder;
+	sl.Parent = swatchRow;
+
+	local swatches = {};
+	for i, c in ipairs(COLOR_SET) do
+		local b = Instance.new("TextButton");
+		b.BackgroundColor3 = c;
+		b.BorderSizePixel = 0;
+		b.AutoButtonColor = false;
+		b.Size = UDim2.fromOffset(18, 18);
+		b.LayoutOrder = i;
+		b.Text = "";
+		b.ZIndex = 12;
+		b.Parent = swatchRow;
+		local bc = Instance.new("UICorner");
+		bc.CornerRadius = UDim.new(0, 5);
+		bc.Parent = b;
+		local bs = Instance.new("UIStroke");
+		bs.Color = Color3.fromRGB(60, 64, 78);
+		bs.Transparency = 0.4;
+		bs.Parent = b;
+		table.insert(swatches, bs);
+		b.MouseButton1Click:Connect(function()
+			if not selected then return end;
+			local o = NeverLose.__charOverrides[selected.part];
+			o = o or {};
+			o.c = c;
+			NeverLose.__charOverrides[selected.part] = o;
+			applyPart(selected.part);
+		end);
+	end;
+
+	local function selectPart(entry)
+		selected = entry;
+		for _, s in ipairs(shape) do
+			local st = strokes[s.name];
+			local b = buttons[s.name];
+			if st and b then
+				local on = (s.name == entry.name);
+				st.Color = on and acc or Color3.fromRGB(64, 68, 82);
+				st.Thickness = on and 2 or 1;
+				st.Transparency = on and 0.05 or 0.4;
+				b.BackgroundColor3 = on and acc or Color3.fromRGB(20, 22, 27);
+				b.BackgroundTransparency = on and 0.82 or 1;
+			end;
+		end;
+		ptitle.Text = "часть: " .. entry.name;
+		local o = NeverLose.__charOverrides[entry.part];
+		if sliders.t and sliders.t.paint then sliders.t.paint(o and o.t or 0) end;
+		if sliders.s and sliders.s.paint then sliders.s.paint(o and o.s or 1) end;
+	end;
+
+	for _, s in ipairs(shape) do
+		local b = Instance.new("TextButton");
+		b.Name = "Part_" .. string.gsub(s.name, " ", "");
+		b.BackgroundColor3 = Color3.fromRGB(20, 22, 27);
+		b.BackgroundTransparency = 1;
+		b.BorderSizePixel = 0;
+		b.AutoButtonColor = false;
+		b.Text = "";
+		b.Position = UDim2.fromOffset(s.px, s.py);
+		b.Size = UDim2.fromOffset(s.w, s.h);
+		b.ZIndex = 11;
+		b.Parent = fig;
+		local c = Instance.new("UICorner");
+		c.CornerRadius = UDim.new(0, s.r);
+		c.Parent = b;
+		local st = Instance.new("UIStroke");
+		st.Color = Color3.fromRGB(64, 68, 82);
+		st.Thickness = 1;
+		st.Transparency = 0.4;
+		st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border;
+		st.Parent = b;
+		strokes[s.name] = st;
+		buttons[s.name] = b;
+		b.MouseButton1Click:Connect(function()
+			selectPart(s);
+		end);
+	end;
+
+	sliders.t = miniSlider(30, "прозрачность", 0, 1, function()
+		local o = selected and NeverLose.__charOverrides[selected.part];
+		return (o and o.t) or 0;
+	end, function(v)
+		if not selected then return end;
+		local o = NeverLose.__charOverrides[selected.part] or {};
+		o.t = v;
+		NeverLose.__charOverrides[selected.part] = o;
+		applyPart(selected.part);
+	end);
+
+	sliders.s = miniSlider(60, "размер", 0.4, 2, function()
+		local o = selected and NeverLose.__charOverrides[selected.part];
+		return (o and o.s) or 1;
+	end, function(v)
+		if not selected then return end;
+		local o = NeverLose.__charOverrides[selected.part] or {};
+		o.s = v;
+		NeverLose.__charOverrides[selected.part] = o;
+		applyPart(selected.part);
+	end);
+
+	selectPart(shape[3]);
+	Tab.CharacterModel = holder;
+	return holder;
+end;
+
 function NeverLose:AddSignal(RBXSignal)
 	if NeverLose.UnloadEnabled then
 		table.insert(NeverLose.GlobalSignals,RBXSignal);
@@ -2908,7 +3379,7 @@ function NeverLose:RegisiterHandler(Handler: Frame , Signal)
 
 			end);
 
-			DropdownLib.SetFrameRender = LPH_NO_VIRTUALIZE(function(value)
+			DropdownLib.SetFrameRender = LPH_NO_VIRTUALIZE(function(value) NeverLose.ActiveDropdowns = NeverLose.ActiveDropdowns or {}; if value then NeverLose.ActiveDropdowns[DropdownLib] = true else NeverLose.ActiveDropdowns[DropdownLib] = nil end;
 				DropdownLib.OpenSignal:SetValue(value);
 
 				if value then
@@ -4346,6 +4817,44 @@ function NeverLose:CreateWindow(Config)
 
 	UICorner.Parent = WindowFrame
 
+	do
+		local ThemeBtn = Instance.new("ImageButton");
+		ThemeBtn.Name = "WraithThemeSwitch";
+		ThemeBtn.AnchorPoint = Vector2.new(1, 1);
+		ThemeBtn.Position = UDim2.new(1, -10, 1, -10);
+		ThemeBtn.Size = UDim2.fromOffset(30, 30);
+		ThemeBtn.BackgroundColor3 = Color3.fromRGB(20, 22, 27);
+		ThemeBtn.BackgroundTransparency = 0.35;
+		ThemeBtn.BorderSizePixel = 0;
+		ThemeBtn.Image = "rbxassetid://84997869213448";
+		ThemeBtn.ImageColor3 = Color3.fromRGB(226, 228, 236);
+		ThemeBtn.ImageTransparency = 0.15;
+		ThemeBtn.ZIndex = 60;
+		ThemeBtn.Parent = WindowFrame;
+		local tbc = Instance.new("UICorner");
+		tbc.CornerRadius = UDim.new(0, 9);
+		tbc.Parent = ThemeBtn;
+		local tbs = Instance.new("UIStroke");
+		tbs.Color = Color3.fromRGB(45, 48, 58);
+		tbs.Transparency = 0.4;
+		tbs.Parent = ThemeBtn;
+		NeverLose.ThemeMark = ThemeBtn;
+		local busy = false;
+		ThemeBtn.MouseButton1Click:Connect(function()
+			if busy then return end;
+			busy = true;
+			local nextTheme = (NeverLose.Theme == "light") and "dark" or "light";
+			pcall(function() NeverLose:SetTheme(nextTheme) end);
+			task.delay(0.45, function() busy = false end);
+		end);
+		ThemeBtn.MouseEnter:Connect(function()
+			pcall(function() TweenService:Create(ThemeBtn, TweenInfo.new(0.15), { BackgroundTransparency = 0.1 }):Play() end);
+		end);
+		ThemeBtn.MouseLeave:Connect(function()
+			pcall(function() TweenService:Create(ThemeBtn, TweenInfo.new(0.15), { BackgroundTransparency = 0.35 }):Play() end);
+		end);
+	end;
+
 	LeftMenuFrame.Name = NeverLose.RandomString();
 	LeftMenuFrame.Parent = WindowFrame
 	LeftMenuFrame.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
@@ -5055,6 +5564,10 @@ function NeverLose:CreateWindow(Config)
 		UIListLayout.HorizontalAlignment = Enum.HorizontalAlignment.Right
 		UIListLayout.SortOrder = Enum.SortOrder.LayoutOrder
 		UIListLayout.Padding = UDim.new(0, 5)
+
+		if string.lower(tostring(Config.Name or "")) == "character" then
+			pcall(function() NeverLose:BuildCharacterModel(LeftScroll, Tab) end);
+		end;
 
 		NeverLose:AddSignal(UIListLayout:GetPropertyChangedSignal('AbsoluteContentSize'):Connect(LPH_NO_VIRTUALIZE(function()
 			LeftScroll.CanvasSize = UDim2.fromOffset(0,UIListLayout.AbsoluteContentSize.Y + 1)
