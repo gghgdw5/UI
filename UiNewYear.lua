@@ -364,6 +364,9 @@ function NeverLose:SetTheme(mode)
 				if obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox") then
 					entry.fg = obj.TextColor3;
 				end;
+				if obj:IsA("ImageLabel") or obj:IsA("ImageButton") then
+					entry.img = obj.ImageColor3;
+				end;
 				local stroke = obj:FindFirstChildOfClass("UIStroke");
 				if stroke then
 					entry.stroke = stroke;
@@ -399,13 +402,19 @@ function NeverLose:SetTheme(mode)
 	local stLow, stSpan = span(border);
 	local function lightBg(value)
 		local position = math.clamp((value - bgLow) / bgSpan, 0, 1);
-		local tone = 0.955 - position * 0.20;
+		local tone = 0.975 - position * 0.075;
 		return Color3.new(tone, tone, math.min(1, tone + 0.012));
 	end;
 	local function lightText(value)
 		local position = math.clamp((value - fgLow) / fgSpan, 0, 1);
 		local tone = 0.44 - position * 0.37;
 		return Color3.new(tone, tone, math.min(1, tone + 0.01));
+	end;
+	local function imageColor(value)
+		if value > 0.82 then
+			return Color3.fromRGB(44, 46, 56);
+		end;
+		return nil;
 	end;
 	local function lightStroke(value)
 		local position = math.clamp((value - stLow) / stSpan, 0, 1);
@@ -426,6 +435,12 @@ function NeverLose:SetTheme(mode)
 			if entry.stroke and entry.stroke.Parent and neutral(entry.strokeColor) then
 				jobs[#jobs + 1] = { entry.stroke, "Color", lightStroke(level(entry.strokeColor)) };
 			end;
+			if entry.img and neutral(entry.img) then
+				local target = imageColor(level(entry.img));
+				if target then
+					jobs[#jobs + 1] = { record.obj, "ImageColor3", target };
+				end;
+			end;
 		else
 			if entry.bg and neutral(entry.bg) then
 				jobs[#jobs + 1] = { record.obj, "BackgroundColor3", entry.bg };
@@ -435,6 +450,9 @@ function NeverLose:SetTheme(mode)
 			end;
 			if entry.stroke and entry.stroke.Parent and neutral(entry.strokeColor) then
 				jobs[#jobs + 1] = { entry.stroke, "Color", entry.strokeColor };
+			end;
+			if entry.img then
+				jobs[#jobs + 1] = { record.obj, "ImageColor3", entry.img };
 			end;
 		end;
 	end;
@@ -448,6 +466,11 @@ function NeverLose:SetTheme(mode)
 		end;
 	end);
 
+	pcall(function()
+		local hook = getgenv and getgenv().WraithWatermarkTheme;
+		if type(hook) == "function" then hook(light) end;
+	end);
+
 	if mark and mark.Parent then
 		pcall(function()
 			TweenService:Create(mark, fade, { ImageTransparency = 1 }):Play();
@@ -457,6 +480,322 @@ function NeverLose:SetTheme(mode)
 			end);
 		end);
 	end;
+end;
+
+function NeverLose:BuildCharacterModel(parent, Tab)
+	local accent = NeverLose.AccentColor or Color3.fromRGB(116, 94, 230);
+	local fillColor = Color3.fromRGB(22, 24, 30);
+	local edgeColor = Color3.fromRGB(242, 244, 250);
+
+	local holder = Instance.new("Frame");
+	holder.Name = "CharacterPreview";
+	holder.BackgroundTransparency = 1;
+	holder.Size = UDim2.new(1, 0, 0, 528);
+	holder.LayoutOrder = -1;
+	holder.ClipsDescendants = false;
+	holder.ZIndex = 40;
+	holder.Parent = parent;
+
+	local leftTag = Instance.new("TextLabel");
+	leftTag.BackgroundTransparency = 1;
+	leftTag.Position = UDim2.new(0, 2, 0, 0);
+	leftTag.Size = UDim2.fromOffset(22, 16);
+	leftTag.Font = Enum.Font.GothamMedium;
+	leftTag.TextSize = 12;
+	leftTag.TextXAlignment = Enum.TextXAlignment.Left;
+	leftTag.TextColor3 = Color3.fromRGB(196, 202, 218);
+	leftTag.Text = "L";
+	leftTag.ZIndex = 41;
+	leftTag.Parent = holder;
+
+	local rightTag = Instance.new("TextLabel");
+	rightTag.BackgroundTransparency = 1;
+	rightTag.AnchorPoint = Vector2.new(1, 0);
+	rightTag.Position = UDim2.new(1, -2, 0, 0);
+	rightTag.Size = UDim2.fromOffset(22, 16);
+	rightTag.Font = Enum.Font.GothamMedium;
+	rightTag.TextSize = 12;
+	rightTag.TextXAlignment = Enum.TextXAlignment.Right;
+	rightTag.TextColor3 = Color3.fromRGB(196, 202, 218);
+	rightTag.Text = "R";
+	rightTag.ZIndex = 41;
+	rightTag.Parent = holder;
+
+	local model = Instance.new("Frame");
+	model.Name = "R6";
+	model.AnchorPoint = UDim2.new(0.5, 0, 0, 0);
+	model.Position = UDim2.new(0.5, 0, 0, 12);
+	model.Size = UDim2.fromOffset(330, 352);
+	model.BackgroundTransparency = 1;
+	model.ZIndex = 41;
+	model.Parent = holder;
+
+	local body = Instance.new("Frame");
+	body.Name = "Panel";
+	body.BackgroundColor3 = fillColor;
+	body.BackgroundTransparency = 0.1;
+	body.BorderSizePixel = 0;
+	body.Position = UDim2.new(0, 0, 0, 372);
+	body.Size = UDim2.new(1, 0, 0, 152);
+	body.ZIndex = 41;
+	body.Parent = holder;
+	local bodyCorner = Instance.new("UICorner");
+	bodyCorner.CornerRadius = UDim.new(0, 9);
+	bodyCorner.Parent = body;
+	local bodyStroke = Instance.new("UIStroke");
+	bodyStroke.Color = Color3.fromRGB(74, 78, 92);
+	bodyStroke.Transparency = 0.45;
+	bodyStroke.Parent = body;
+
+	local bodyTitle = Instance.new("TextLabel");
+	bodyTitle.BackgroundTransparency = 1;
+	bodyTitle.Position = UDim2.new(0, 12, 0, 7);
+	bodyTitle.Size = UDim2.new(1, -24, 0, 15);
+	bodyTitle.Font = Enum.Font.GothamMedium;
+	bodyTitle.TextSize = 12;
+	bodyTitle.TextXAlignment = Enum.TextXAlignment.Left;
+	bodyTitle.TextColor3 = Color3.fromRGB(240, 242, 250);
+	bodyTitle.Text = "выбери часть тела";
+	bodyTitle.ZIndex = 42;
+	bodyTitle.Parent = body;
+
+	local parts = {
+		{ name = "Head",      px = 139, py = 0,   w = 56,  h = 56  },
+		{ name = "Left Arm",  px = 4,   py = 66,  w = 58,  h = 150 },
+		{ name = "Torso",     px = 76,  py = 66,  w = 178, h = 150 },
+		{ name = "Right Arm", px = 268, py = 66,  w = 58,  h = 150 },
+		{ name = "Left Leg",  px = 68,  py = 220, w = 60,  h = 132 },
+		{ name = "Right Leg", px = 202, py = 220, w = 60,  h = 132 },
+	};
+
+	local strokes = {};
+	local buttons = {};
+	local current = nil;
+
+	local function applyPart(partName)
+		local entry = NeverLose.PartOverrides[partName];
+		if not entry then return end;
+		local character = LocalPlayer and LocalPlayer.Character;
+		local part = character and character:FindFirstChild(partName);
+		if not (part and part:IsA("BasePart")) then return end;
+		entry.base = entry.base or part.Size;
+		if entry.t then pcall(function() part.Transparency = entry.t end) end;
+		if entry.color then pcall(function() part.Color = entry.color end) end;
+		if entry.scale then pcall(function() part.Size = entry.base * entry.scale end) end;
+	end;
+
+	local function applyAll()
+		for partName in next, NeverLose.PartOverrides do
+			applyPart(partName);
+		end;
+	end;
+
+	if LocalPlayer then
+		LocalPlayer.CharacterAdded:Connect(function()
+			task.wait(1);
+			applyAll();
+		end);
+	end;
+
+	local function makeSlider(y, title, minValue, maxValue, read, write)
+		local row = Instance.new("Frame");
+		row.BackgroundTransparency = 1;
+		row.Position = UDim2.new(0, 12, 0, y);
+		row.Size = UDim2.new(1, -24, 0, 30);
+		row.ZIndex = 42;
+		row.Parent = body;
+		local caption = Instance.new("TextLabel");
+		caption.BackgroundTransparency = 1;
+		caption.Size = UDim2.fromOffset(110, 14);
+		caption.Font = Enum.Font.Gotham;
+		caption.TextSize = 11;
+		caption.TextXAlignment = Enum.TextXAlignment.Left;
+		caption.TextColor3 = Color3.fromRGB(176, 182, 200);
+		caption.Text = title;
+		caption.ZIndex = 43;
+		caption.Parent = row;
+		local valueLabel = Instance.new("TextLabel");
+		valueLabel.BackgroundTransparency = 1;
+		valueLabel.AnchorPoint = Vector2.new(1, 0);
+		valueLabel.Position = UDim2.new(1, 0, 0, 0);
+		valueLabel.Size = UDim2.fromOffset(48, 14);
+		valueLabel.Font = Enum.Font.Gotham;
+		valueLabel.TextSize = 11;
+		valueLabel.TextXAlignment = Enum.TextXAlignment.Right;
+		valueLabel.TextColor3 = accent;
+		valueLabel.ZIndex = 43;
+		valueLabel.Parent = row;
+		local track = Instance.new("Frame");
+		track.BackgroundColor3 = Color3.fromRGB(56, 60, 74);
+		track.BorderSizePixel = 0;
+		track.Position = UDim2.new(0, 0, 0, 21);
+		track.Size = UDim2.new(1, 0, 0, 4);
+		track.ZIndex = 43;
+		track.Parent = row;
+		local trackCorner = Instance.new("UICorner");
+		trackCorner.CornerRadius = UDim.new(1, 0);
+		trackCorner.Parent = track;
+		local filled = Instance.new("Frame");
+		filled.BackgroundColor3 = accent;
+		filled.BorderSizePixel = 0;
+		filled.Size = UDim2.new(0, 0, 1, 0);
+		filled.ZIndex = 44;
+		filled.Parent = track;
+		local filledCorner = Instance.new("UICorner");
+		filledCorner.CornerRadius = UDim.new(1, 0);
+		filledCorner.Parent = filled;
+		local dragging = false;
+		local function paint(value)
+			local alpha = math.clamp((value - minValue) / (maxValue - minValue), 0, 1);
+			filled.Size = UDim2.new(alpha, 0, 1, 0);
+			valueLabel.Text = string.format("%.2f", value);
+		end;
+		local function update(x)
+			local alpha = math.clamp((x - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1);
+			local value = minValue + (maxValue - minValue) * alpha;
+			paint(value);
+			write(value);
+		end;
+		paint(read());
+		track.InputBegan:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				dragging = true;
+				update(input.Position.X);
+			end;
+		end);
+		UserInputService.InputChanged:Connect(function(input)
+			if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+				update(input.Position.X);
+			end;
+		end);
+		UserInputService.InputEnded:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				dragging = false;
+			end;
+		end);
+		return { paint = paint };
+	end;
+
+	local sliders = {};
+	local swatchColors = {
+		Color3.fromRGB(255, 255, 255), Color3.fromRGB(222, 226, 236), Color3.fromRGB(138, 142, 158),
+		Color3.fromRGB(32, 34, 42), Color3.fromRGB(232, 92, 92), Color3.fromRGB(240, 158, 82),
+		Color3.fromRGB(238, 212, 120), Color3.fromRGB(122, 200, 132), Color3.fromRGB(92, 190, 220),
+		Color3.fromRGB(92, 122, 230), Color3.fromRGB(160, 112, 240), Color3.fromRGB(240, 132, 190),
+	};
+
+	local swatchRow = Instance.new("Frame");
+	swatchRow.BackgroundTransparency = 1;
+	swatchRow.Position = UDim2.new(0, 12, 0, 124);
+	swatchRow.Size = UDim2.new(1, -24, 0, 18);
+	swatchRow.ZIndex = 42;
+	swatchRow.Parent = body;
+	local swatchLayout = Instance.new("UIListLayout");
+	swatchLayout.FillDirection = Enum.FillDirection.Horizontal;
+	swatchLayout.Padding = UDim.new(0, 5);
+	swatchLayout.SortOrder = Enum.SortOrder.LayoutOrder;
+	swatchLayout.Parent = swatchRow;
+
+	for index, color in ipairs(swatchColors) do
+		local swatch = Instance.new("TextButton");
+		swatch.BackgroundColor3 = color;
+		swatch.BorderSizePixel = 0;
+		swatch.AutoButtonColor = false;
+		swatch.Size = UDim2.fromOffset(18, 18);
+		swatch.LayoutOrder = index;
+		swatch.Text = "";
+		swatch.ZIndex = 43;
+		swatch.Parent = swatchRow;
+		local swatchCorner = Instance.new("UICorner");
+		swatchCorner.CornerRadius = UDim.new(0, 5);
+		swatchCorner.Parent = swatch;
+		local swatchStroke = Instance.new("UIStroke");
+		swatchStroke.Color = Color3.fromRGB(96, 100, 116);
+		swatchStroke.Transparency = 0.4;
+		swatchStroke.Parent = swatch;
+		swatch.MouseButton1Click:Connect(function()
+			if not current then return end;
+			local entry = NeverLose.PartOverrides[current.name] or {};
+			entry.color = color;
+			NeverLose.PartOverrides[current.name] = entry;
+			applyPart(current.name);
+		end);
+	end
+
+	local function selectPart(part)
+		current = part;
+		for _, item in ipairs(parts) do
+			local stroke = strokes[item.name];
+			local button = buttons[item.name];
+			if stroke and button then
+				local active = (item.name == part.name);
+				stroke.Color = active and accent or edgeColor;
+				stroke.Thickness = active and 2.4 or 1.5;
+				stroke.Transparency = active and 0 or 0.15;
+				button.BackgroundColor3 = active and accent or fillColor;
+				button.BackgroundTransparency = active and 0.72 or 0.15;
+			end;
+		end;
+		bodyTitle.Text = "часть: " .. part.name;
+		local entry = NeverLose.PartOverrides[part.name];
+		if sliders.transparency then sliders.transparency.paint((entry and entry.t) or 0) end;
+		if sliders.scale then sliders.scale.paint((entry and entry.scale) or 1) end;
+	end;
+
+	for _, item in ipairs(parts) do
+		local button = Instance.new("TextButton");
+		button.Name = "Part" .. string.gsub(item.name, " ", "");
+		button.BackgroundColor3 = fillColor;
+		button.BackgroundTransparency = 0.15;
+		button.BorderSizePixel = 0;
+		button.AutoButtonColor = false;
+		button.Text = "";
+		button.Position = UDim2.fromOffset(item.px, item.py);
+		button.Size = UDim2.fromOffset(item.w, item.h);
+		button.ZIndex = 42;
+		button.Parent = model;
+		local corner = Instance.new("UICorner");
+		corner.CornerRadius = UDim.new(0, 6);
+		corner.Parent = button;
+		local stroke = Instance.new("UIStroke");
+		stroke.Color = edgeColor;
+		stroke.Thickness = 1.5;
+		stroke.Transparency = 0.15;
+		stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border;
+		stroke.Parent = button;
+		strokes[item.name] = stroke;
+		buttons[item.name] = button;
+		button.MouseButton1Click:Connect(function()
+			selectPart(item);
+		end);
+	end
+
+	sliders.transparency = makeSlider(30, "прозрачность", 0, 1, function()
+		local entry = current and NeverLose.PartOverrides[current.name];
+		return (entry and entry.t) or 0;
+	end, function(value)
+		if not current then return end;
+		local entry = NeverLose.PartOverrides[current.name] or {};
+		entry.t = value;
+		NeverLose.PartOverrides[current.name] = entry;
+		applyPart(current.name);
+	end);
+
+	sliders.scale = makeSlider(62, "размер", 0.4, 1.8, function()
+		local entry = current and NeverLose.PartOverrides[current.name];
+		return (entry and entry.scale) or 1;
+	end, function(value)
+		if not current then return end;
+		local entry = NeverLose.PartOverrides[current.name] or {};
+		entry.scale = value;
+		NeverLose.PartOverrides[current.name] = entry;
+		applyPart(current.name);
+	end);
+
+	if Tab then
+		Tab.CharacterPreview = holder;
+	end;
+	return holder;
 end;
 
 function NeverLose:AddSignal(RBXSignal)
@@ -4568,53 +4907,49 @@ function NeverLose:CreateWindow(Config)
 		layer.Name = "SnowLayer";
 		layer.BackgroundTransparency = 1;
 		layer.ClipsDescendants = true;
-		layer.Size = UDim2.new(1, 0, 1, 0);
+		layer.Position = UDim2.new(0, 0, 0, 50);
+		layer.Size = UDim2.new(1, 0, 1, -50);
 		layer.ZIndex = 1;
 		layer.Parent = WindowFrame;
 		NeverLose.SnowLayer = layer;
-		local inner = {};
-		for i = 1, 26 do
+		local flakes = {};
+		local width, height = 760, 520;
+		for i = 1, 34 do
 			local flake = Instance.new("Frame");
-			flake.BackgroundColor3 = Color3.fromRGB(252, 254, 255);
+			flake.BackgroundColor3 = Color3.fromRGB(250, 252, 255);
 			flake.BackgroundTransparency = math.random(40, 72) / 100;
 			flake.BorderSizePixel = 0;
 			flake.Size = UDim2.fromOffset(math.random(3, 5), math.random(3, 5));
-			flake.Position = UDim2.fromOffset(math.random(0, 520), math.random(0, 380));
 			flake.ZIndex = 1;
 			flake.Parent = layer;
 			local round = Instance.new("UICorner");
 			round.CornerRadius = UDim.new(1, 0);
 			round.Parent = flake;
-			inner[i] = { obj = flake, fall = math.random(10, 26), drift = math.random(6, 16), phase = math.random(0, 620) / 100 };
+			flakes[i] = {
+				obj = flake,
+				x = math.random() * width,
+				y = math.random() * height,
+				fall = math.random(8, 20),
+				sway = math.random(2, 5),
+				phase = math.random(0, 620) / 100,
+			};
 		end;
 		task.spawn(function()
 			while layer.Parent do
 				local dt = task.wait(0.03);
 				local size = layer.AbsoluteSize;
-				if size.X < 120 or size.Y < 120 then
-					size = WindowFrame.AbsoluteSize;
-				end;
-				if size.X < 120 or size.Y < 120 then
-					size = Vector2.new(800, 600);
+				if size.X >= 120 and size.Y >= 120 then
+					width, height = size.X, size.Y;
 				end;
 				local now = os.clock();
-				for _, flake in ipairs(inner) do
-					local obj = flake.obj;
-					if obj and obj.Parent then
-						local pos = obj.Position;
-						local y = pos.Y.Offset + flake.fall * dt;
-						local x = pos.X.Offset + math.sin(now * 0.8 + flake.phase) * flake.drift * dt;
-						if y > size.Y + 6 then
-							y = -6;
-							x = math.random(0, math.floor(size.X));
-						end;
-						if x < -6 then
-							x = size.X;
-						elseif x > size.X + 6 then
-							x = 0;
-						end;
-						obj.Position = UDim2.fromOffset(x, y);
+				for _, flake in ipairs(flakes) do
+					flake.y = flake.y + flake.fall * dt;
+					if flake.y > height + 6 then
+						flake.y = -6;
+						flake.x = math.random() * width;
 					end;
+					local shift = math.sin(now * 0.7 + flake.phase) * flake.sway;
+					flake.obj.Position = UDim2.fromOffset(math.floor(flake.x + shift), math.floor(flake.y));
 				end;
 			end;
 		end);
@@ -4724,8 +5059,8 @@ function NeverLose:CreateWindow(Config)
 		hatGui.Parent = CoreGui;
 		local hat = Instance.new("ImageLabel");
 		hat.Name = "NewYearHat";
-		hat.AnchorPoint = Vector2.new(0.5, 1);
-		hat.Size = UDim2.fromOffset(112, 112);
+		hat.AnchorPoint = Vector2.new(0, 1);
+		hat.Size = UDim2.fromOffset(104, 104);
 		hat.BackgroundTransparency = 1;
 		hat.Image = "rbxassetid://83972998051144";
 		hat.ScaleType = Enum.ScaleType.Fit;
@@ -4736,17 +5071,12 @@ function NeverLose:CreateWindow(Config)
 				local frame = WindowFrame;
 				if frame and frame.Parent and frame.Visible then
 					local position = frame.AbsolutePosition;
-					hat.Position = UDim2.fromOffset(position.X + 58, position.Y + 10);
+					hat.Position = UDim2.fromOffset(math.floor(position.X), math.floor(position.Y));
 				end;
 				task.wait(0.03);
 			end;
 		end);
 	end;
-
-	task.spawn(function()
-		task.wait(0.6);
-		pcall(function() NeverLose:SetSnow(true, 90) end);
-	end);
 
     local HeadSep = Instance.new("Frame")
     HeadSep.Name = NeverLose.RandomString();
@@ -5411,6 +5741,10 @@ function NeverLose:CreateWindow(Config)
 		UIListLayout.HorizontalAlignment = Enum.HorizontalAlignment.Right
 		UIListLayout.SortOrder = Enum.SortOrder.LayoutOrder
 		UIListLayout.Padding = UDim.new(0, 5)
+
+		if string.lower(tostring(Config.Name or "")) == "character" then
+			pcall(function() NeverLose:BuildCharacterModel(LeftScroll, Tab) end);
+		end;
 
 		NeverLose:AddSignal(UIListLayout:GetPropertyChangedSignal('AbsoluteContentSize'):Connect(LPH_NO_VIRTUALIZE(function()
 			LeftScroll.CanvasSize = UDim2.fromOffset(0,UIListLayout.AbsoluteContentSize.Y + 1)
