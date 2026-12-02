@@ -321,75 +321,143 @@ function NeverLose:SetSnow(on, amount)
 	end);
 end;
 
+local function themeNeutral(color)
+	return (math.max(color.R, color.G, color.B) - math.min(color.R, color.G, color.B)) <= 0.10;
+end;
+
+local function themeLevel(color)
+	return 0.299 * color.R + 0.587 * color.G + 0.114 * color.B;
+end;
+
+local function themeSkipped(obj, mark, snowLayer)
+	return not obj:IsA("GuiObject")
+		or obj == mark
+		or (mark and obj:IsDescendantOf(mark))
+		or (snowLayer and (obj == snowLayer or obj:IsDescendantOf(snowLayer)));
+end;
+
+local function themeOnAccent(obj)
+	local node = obj.Parent;
+	while node do
+		if node:IsA("GuiObject") and node.BackgroundTransparency < 0.5 then
+			return not themeNeutral(node.BackgroundColor3);
+		end;
+		node = node.Parent;
+	end;
+	return false;
+end;
+
+local function themeEntry(obj)
+	local stored = NeverLose.ThemeBase;
+	local entry = stored[obj];
+	if entry then return entry end;
+	entry = {};
+	if obj:IsA("Frame") or obj:IsA("ScrollingFrame") or obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox") then
+		entry.bg = obj.BackgroundColor3;
+	end;
+	if obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox") then
+		entry.fg = obj.TextColor3;
+	end;
+	if obj:IsA("ImageLabel") or obj:IsA("ImageButton") then
+		entry.img = obj.ImageColor3;
+	end;
+	local stroke = obj:FindFirstChildOfClass("UIStroke");
+	if stroke then
+		entry.stroke = stroke;
+		entry.strokeColor = stroke.Color;
+	end;
+	stored[obj] = entry;
+	return entry;
+end;
+
+local function themeTargets()
+	local map = NeverLose.ThemeMap;
+	if not map then return nil end;
+	local function background(value)
+		local position = math.clamp((value - map.bgLow) / map.bgSpan, 0, 1);
+		local tone = 0.975 - position * 0.075;
+		return Color3.new(tone, tone, math.min(1, tone + 0.012));
+	end;
+	local function text(value)
+		local position = math.clamp((value - map.fgLow) / map.fgSpan, 0, 1);
+		local tone = 0.44 - position * 0.37;
+		return Color3.new(tone, tone, math.min(1, tone + 0.01));
+	end;
+	local function stroke(value)
+		local position = math.clamp((value - map.stLow) / map.stSpan, 0, 1);
+		local tone = 0.80 - position * 0.26;
+		return Color3.new(tone, tone, math.min(1, tone + 0.01));
+	end;
+	local function image(value)
+		if value > 0.82 then return Color3.fromRGB(44, 46, 56) end;
+		return nil;
+	end;
+	return background, text, stroke, image;
+end;
+
+local function themeDiffers(first, second)
+	return (math.abs(first.R - second.R) + math.abs(first.G - second.G) + math.abs(first.B - second.B)) > 0.06;
+end;
+
+function NeverLose:RefreshTheme()
+	if NeverLose.Theme ~= "light" then return end;
+	local root = NeverLose.ScreenGui;
+	if not root then return end;
+	local background, text, stroke, image = themeTargets();
+	if not background then return end;
+	local mark, snowLayer = NeverLose.ThemeMark, NeverLose.SnowLayer;
+	for _, obj in ipairs(root:GetDescendants()) do
+		if not themeSkipped(obj, mark, snowLayer) then
+			local entry = themeEntry(obj);
+			local accent = themeOnAccent(obj);
+			if entry.bg and themeNeutral(entry.bg) then
+				local value = background(themeLevel(entry.bg));
+				if themeDiffers(obj.BackgroundColor3, value) then obj.BackgroundColor3 = value end;
+			end;
+			if entry.fg and themeNeutral(entry.fg) and not accent then
+				local value = text(themeLevel(entry.fg));
+				if themeDiffers(obj.TextColor3, value) then obj.TextColor3 = value end;
+			end;
+			if entry.img and themeNeutral(entry.img) then
+				local value = image(themeLevel(entry.img));
+				if value and themeDiffers(obj.ImageColor3, value) then obj.ImageColor3 = value end;
+			end;
+			if entry.stroke and entry.stroke.Parent and themeNeutral(entry.strokeColor) then
+				local value = stroke(themeLevel(entry.strokeColor));
+				if themeDiffers(entry.stroke.Color, value) then entry.stroke.Color = value end;
+			end;
+		end;
+	end;
+end;
+
 function NeverLose:SetTheme(mode)
 	local light = (mode == "light");
 	NeverLose.Theme = light and "light" or "dark";
 	local root = NeverLose.ScreenGui;
 	if not root then return end;
-	local stored = NeverLose.ThemeBase;
-	local fade = TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.Out);
-	local mark = NeverLose.ThemeMark;
-	local snowLayer = NeverLose.SnowLayer;
-	local function neutral(color)
-		return (math.max(color.R, color.G, color.B) - math.min(color.R, color.G, color.B)) <= 0.10;
-	end;
-	local function level(color)
-		return 0.299 * color.R + 0.587 * color.G + 0.114 * color.B;
-	end;
-	local function onAccent(obj)
-		local node = obj.Parent;
-		while node do
-			if node:IsA("GuiObject") and node.BackgroundTransparency < 0.5 then
-				return not neutral(node.BackgroundColor3);
-			end;
-			node = node.Parent;
-		end;
-		return false;
-	end;
+	local fade = TweenInfo.new(0.28, Enum.EasingStyle.Quad, Enum.EasingDirection.Out);
+	local mark, snowLayer = NeverLose.ThemeMark, NeverLose.SnowLayer;
 
 	local items = {};
-	local background, text, border = {}, {}, {};
+	local backgrounds, texts, strokes = {}, {}, {};
 	for _, obj in ipairs(root:GetDescendants()) do
-		local usable = obj:IsA("GuiObject")
-			and obj ~= mark
-			and not (mark and obj:IsDescendantOf(mark))
-			and not (snowLayer and (obj == snowLayer or obj:IsDescendantOf(snowLayer)));
-		if usable then
-			local entry = stored[obj];
-			if not entry then
-				entry = {};
-				if obj:IsA("Frame") or obj:IsA("ScrollingFrame") or obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox") then
-					entry.bg = obj.BackgroundColor3;
-				end;
-				if obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox") then
-					entry.fg = obj.TextColor3;
-				end;
-				if obj:IsA("ImageLabel") or obj:IsA("ImageButton") then
-					entry.img = obj.ImageColor3;
-				end;
-				local stroke = obj:FindFirstChildOfClass("UIStroke");
-				if stroke then
-					entry.stroke = stroke;
-					entry.strokeColor = stroke.Color;
-				end;
-				stored[obj] = entry;
+		if not themeSkipped(obj, mark, snowLayer) then
+			local entry = themeEntry(obj);
+			local accent = themeOnAccent(obj);
+			items[#items + 1] = { obj = obj, entry = entry, accent = accent };
+			if entry.bg and themeNeutral(entry.bg) then
+				backgrounds[#backgrounds + 1] = themeLevel(entry.bg);
 			end;
-			local accent = onAccent(obj);
-			local record = { obj = obj, entry = entry, accent = accent };
-			items[#items + 1] = record;
-			if entry.bg and neutral(entry.bg) then
-				background[#background + 1] = level(entry.bg);
+			if entry.fg and themeNeutral(entry.fg) and not accent then
+				texts[#texts + 1] = themeLevel(entry.fg);
 			end;
-			if entry.fg and neutral(entry.fg) and not accent then
-				text[#text + 1] = level(entry.fg);
-			end;
-			if entry.stroke and neutral(entry.strokeColor) then
-				border[#border + 1] = level(entry.strokeColor);
+			if entry.stroke and themeNeutral(entry.strokeColor) then
+				strokes[#strokes + 1] = themeLevel(entry.strokeColor);
 			end;
 		end;
 	end;
 
-	local function span(list)
+	local function range(list)
 		local low, high = 1, 0;
 		for _, value in ipairs(list) do
 			if value < low then low = value end;
@@ -397,62 +465,41 @@ function NeverLose:SetTheme(mode)
 		end;
 		return low, math.max(high - low, 0.0001);
 	end;
-	local bgLow, bgSpan = span(background);
-	local fgLow, fgSpan = span(text);
-	local stLow, stSpan = span(border);
-	local function lightBg(value)
-		local position = math.clamp((value - bgLow) / bgSpan, 0, 1);
-		local tone = 0.975 - position * 0.075;
-		return Color3.new(tone, tone, math.min(1, tone + 0.012));
-	end;
-	local function lightText(value)
-		local position = math.clamp((value - fgLow) / fgSpan, 0, 1);
-		local tone = 0.44 - position * 0.37;
-		return Color3.new(tone, tone, math.min(1, tone + 0.01));
-	end;
-	local function imageColor(value)
-		if value > 0.82 then
-			return Color3.fromRGB(44, 46, 56);
-		end;
-		return nil;
-	end;
-	local function lightStroke(value)
-		local position = math.clamp((value - stLow) / stSpan, 0, 1);
-		local tone = 0.80 - position * 0.26;
-		return Color3.new(tone, tone, math.min(1, tone + 0.01));
-	end;
+	local bgLow, bgSpan = range(backgrounds);
+	local fgLow, fgSpan = range(texts);
+	local stLow, stSpan = range(strokes);
+	NeverLose.ThemeMap = { bgLow = bgLow, bgSpan = bgSpan, fgLow = fgLow, fgSpan = fgSpan, stLow = stLow, stSpan = stSpan };
 
+	local background, text, stroke, image = themeTargets();
 	local jobs = {};
 	for _, record in ipairs(items) do
 		local entry = record.entry;
 		if light then
-			if entry.bg and neutral(entry.bg) then
-				jobs[#jobs + 1] = { record.obj, "BackgroundColor3", lightBg(level(entry.bg)) };
+			if entry.bg and themeNeutral(entry.bg) then
+				jobs[#jobs + 1] = { record.obj, "BackgroundColor3", background(themeLevel(entry.bg)) };
 			end;
-			if entry.fg and neutral(entry.fg) and not record.accent then
-				jobs[#jobs + 1] = { record.obj, "TextColor3", lightText(level(entry.fg)) };
+			if entry.fg and themeNeutral(entry.fg) and not record.accent then
+				jobs[#jobs + 1] = { record.obj, "TextColor3", text(themeLevel(entry.fg)) };
 			end;
-			if entry.stroke and entry.stroke.Parent and neutral(entry.strokeColor) then
-				jobs[#jobs + 1] = { entry.stroke, "Color", lightStroke(level(entry.strokeColor)) };
+			if entry.img and themeNeutral(entry.img) then
+				local value = image(themeLevel(entry.img));
+				if value then jobs[#jobs + 1] = { record.obj, "ImageColor3", value } end;
 			end;
-			if entry.img and neutral(entry.img) then
-				local target = imageColor(level(entry.img));
-				if target then
-					jobs[#jobs + 1] = { record.obj, "ImageColor3", target };
-				end;
+			if entry.stroke and entry.stroke.Parent and themeNeutral(entry.strokeColor) then
+				jobs[#jobs + 1] = { entry.stroke, "Color", stroke(themeLevel(entry.strokeColor)) };
 			end;
 		else
-			if entry.bg and neutral(entry.bg) then
+			if entry.bg and themeNeutral(entry.bg) then
 				jobs[#jobs + 1] = { record.obj, "BackgroundColor3", entry.bg };
 			end;
-			if entry.fg and neutral(entry.fg) and not record.accent then
+			if entry.fg and themeNeutral(entry.fg) and not record.accent then
 				jobs[#jobs + 1] = { record.obj, "TextColor3", entry.fg };
-			end;
-			if entry.stroke and entry.stroke.Parent and neutral(entry.strokeColor) then
-				jobs[#jobs + 1] = { entry.stroke, "Color", entry.strokeColor };
 			end;
 			if entry.img then
 				jobs[#jobs + 1] = { record.obj, "ImageColor3", entry.img };
+			end;
+			if entry.stroke and entry.stroke.Parent and themeNeutral(entry.strokeColor) then
+				jobs[#jobs + 1] = { entry.stroke, "Color", entry.strokeColor };
 			end;
 		end;
 	end;
@@ -465,6 +512,21 @@ function NeverLose:SetTheme(mode)
 			if done % 200 == 0 then task.wait() end;
 		end;
 	end);
+
+	if light then
+		if not NeverLose.ThemeWatch then
+			NeverLose.ThemeWatch = RunService.Heartbeat:Connect(function()
+				if NeverLose.Theme ~= "light" then return end;
+				local now = os.clock();
+				if now - (NeverLose.ThemeWatchAt or 0) < 0.25 then return end;
+				NeverLose.ThemeWatchAt = now;
+				pcall(function() NeverLose:RefreshTheme() end);
+			end);
+		end;
+	elseif NeverLose.ThemeWatch then
+		pcall(function() NeverLose.ThemeWatch:Disconnect() end);
+		NeverLose.ThemeWatch = nil;
+	end;
 
 	pcall(function()
 		local hook = getgenv and getgenv().WraithWatermarkTheme;
@@ -482,70 +544,67 @@ function NeverLose:SetTheme(mode)
 	end;
 end;
 
+
 function NeverLose:BuildCharacterModel(parent, Tab)
 	local accent = NeverLose.AccentColor or Color3.fromRGB(116, 94, 230);
-	local fillColor = Color3.fromRGB(22, 24, 30);
-	local edgeColor = Color3.fromRGB(242, 244, 250);
+	local fillColor = Color3.fromRGB(34, 37, 46);
+	local edgeColor = Color3.fromRGB(244, 246, 252);
 
 	local holder = Instance.new("Frame");
 	holder.Name = "CharacterPreview";
 	holder.BackgroundTransparency = 1;
-	holder.Size = UDim2.new(1, 0, 0, 528);
+	holder.Size = UDim2.new(1, 0, 0, 470);
 	holder.LayoutOrder = -1;
 	holder.ClipsDescendants = false;
-	holder.ZIndex = 40;
+	holder.ZIndex = 45;
 	holder.Parent = parent;
 
 	local leftTag = Instance.new("TextLabel");
 	leftTag.BackgroundTransparency = 1;
-	leftTag.Position = UDim2.new(0, 2, 0, 0);
+	leftTag.Position = UDim2.new(0, 2, 0, 2);
 	leftTag.Size = UDim2.fromOffset(22, 16);
 	leftTag.Font = Enum.Font.GothamMedium;
 	leftTag.TextSize = 12;
 	leftTag.TextXAlignment = Enum.TextXAlignment.Left;
-	leftTag.TextColor3 = Color3.fromRGB(196, 202, 218);
+	leftTag.TextColor3 = Color3.fromRGB(200, 206, 222);
 	leftTag.Text = "L";
-	leftTag.ZIndex = 41;
+	leftTag.ZIndex = 46;
 	leftTag.Parent = holder;
 
 	local rightTag = Instance.new("TextLabel");
 	rightTag.BackgroundTransparency = 1;
 	rightTag.AnchorPoint = Vector2.new(1, 0);
-	rightTag.Position = UDim2.new(1, -2, 0, 0);
+	rightTag.Position = UDim2.new(1, -2, 0, 2);
 	rightTag.Size = UDim2.fromOffset(22, 16);
 	rightTag.Font = Enum.Font.GothamMedium;
 	rightTag.TextSize = 12;
 	rightTag.TextXAlignment = Enum.TextXAlignment.Right;
-	rightTag.TextColor3 = Color3.fromRGB(196, 202, 218);
+	rightTag.TextColor3 = Color3.fromRGB(200, 206, 222);
 	rightTag.Text = "R";
-	rightTag.ZIndex = 41;
+	rightTag.ZIndex = 46;
 	rightTag.Parent = holder;
 
 	local model = Instance.new("Frame");
 	model.Name = "R6";
 	model.AnchorPoint = UDim2.new(0.5, 0, 0, 0);
-	model.Position = UDim2.new(0.5, 0, 0, 12);
-	model.Size = UDim2.fromOffset(330, 352);
+	model.Position = UDim2.new(0.5, 0, 0, 20);
+	model.Size = UDim2.fromOffset(280, 300);
 	model.BackgroundTransparency = 1;
-	model.ZIndex = 41;
+	model.ZIndex = 45;
 	model.Parent = holder;
 
 	local body = Instance.new("Frame");
 	body.Name = "Panel";
-	body.BackgroundColor3 = fillColor;
-	body.BackgroundTransparency = 0.1;
+	body.BackgroundColor3 = Color3.fromRGB(30, 33, 42);
+	body.BackgroundTransparency = 0;
 	body.BorderSizePixel = 0;
-	body.Position = UDim2.new(0, 0, 0, 372);
-	body.Size = UDim2.new(1, 0, 0, 152);
-	body.ZIndex = 41;
+	body.Position = UDim2.new(0, 0, 0, 318);
+	body.Size = UDim2.new(1, 0, 0, 146);
+	body.ZIndex = 45;
 	body.Parent = holder;
 	local bodyCorner = Instance.new("UICorner");
 	bodyCorner.CornerRadius = UDim.new(0, 9);
 	bodyCorner.Parent = body;
-	local bodyStroke = Instance.new("UIStroke");
-	bodyStroke.Color = Color3.fromRGB(74, 78, 92);
-	bodyStroke.Transparency = 0.45;
-	bodyStroke.Parent = body;
 
 	local bodyTitle = Instance.new("TextLabel");
 	bodyTitle.BackgroundTransparency = 1;
@@ -554,22 +613,22 @@ function NeverLose:BuildCharacterModel(parent, Tab)
 	bodyTitle.Font = Enum.Font.GothamMedium;
 	bodyTitle.TextSize = 12;
 	bodyTitle.TextXAlignment = Enum.TextXAlignment.Left;
-	bodyTitle.TextColor3 = Color3.fromRGB(240, 242, 250);
+	bodyTitle.TextColor3 = Color3.fromRGB(238, 240, 248);
 	bodyTitle.Text = "выбери часть тела";
-	bodyTitle.ZIndex = 42;
+	bodyTitle.ZIndex = 46;
 	bodyTitle.Parent = body;
 
 	local parts = {
-		{ name = "Head",      px = 139, py = 0,   w = 56,  h = 56  },
-		{ name = "Left Arm",  px = 4,   py = 66,  w = 58,  h = 150 },
-		{ name = "Torso",     px = 76,  py = 66,  w = 178, h = 150 },
-		{ name = "Right Arm", px = 268, py = 66,  w = 58,  h = 150 },
-		{ name = "Left Leg",  px = 68,  py = 220, w = 60,  h = 132 },
-		{ name = "Right Leg", px = 202, py = 220, w = 60,  h = 132 },
+		{ name = "Head",      px = 116, py = 0,   w = 48,  h = 48  },
+		{ name = "Left Arm",  px = 4,   py = 56,  w = 50,  h = 126 },
+		{ name = "Torso",     px = 64,  py = 56,  w = 152, h = 126 },
+		{ name = "Right Arm", px = 226, py = 56,  w = 50,  h = 126 },
+		{ name = "Left Leg",  px = 58,  py = 182, w = 52,  h = 112 },
+		{ name = "Right Leg", px = 170, py = 182, w = 52,  h = 112 },
 	};
 
-	local strokes = {};
-	local buttons = {};
+	local edges = {};
+	local cores = {};
 	local current = nil;
 
 	local function applyPart(partName)
@@ -602,7 +661,7 @@ function NeverLose:BuildCharacterModel(parent, Tab)
 		row.BackgroundTransparency = 1;
 		row.Position = UDim2.new(0, 12, 0, y);
 		row.Size = UDim2.new(1, -24, 0, 30);
-		row.ZIndex = 42;
+		row.ZIndex = 46;
 		row.Parent = body;
 		local caption = Instance.new("TextLabel");
 		caption.BackgroundTransparency = 1;
@@ -612,7 +671,7 @@ function NeverLose:BuildCharacterModel(parent, Tab)
 		caption.TextXAlignment = Enum.TextXAlignment.Left;
 		caption.TextColor3 = Color3.fromRGB(176, 182, 200);
 		caption.Text = title;
-		caption.ZIndex = 43;
+		caption.ZIndex = 47;
 		caption.Parent = row;
 		local valueLabel = Instance.new("TextLabel");
 		valueLabel.BackgroundTransparency = 1;
@@ -623,14 +682,14 @@ function NeverLose:BuildCharacterModel(parent, Tab)
 		valueLabel.TextSize = 11;
 		valueLabel.TextXAlignment = Enum.TextXAlignment.Right;
 		valueLabel.TextColor3 = accent;
-		valueLabel.ZIndex = 43;
+		valueLabel.ZIndex = 47;
 		valueLabel.Parent = row;
 		local track = Instance.new("Frame");
-		track.BackgroundColor3 = Color3.fromRGB(56, 60, 74);
+		track.BackgroundColor3 = Color3.fromRGB(58, 62, 76);
 		track.BorderSizePixel = 0;
 		track.Position = UDim2.new(0, 0, 0, 21);
 		track.Size = UDim2.new(1, 0, 0, 4);
-		track.ZIndex = 43;
+		track.ZIndex = 47;
 		track.Parent = row;
 		local trackCorner = Instance.new("UICorner");
 		trackCorner.CornerRadius = UDim.new(1, 0);
@@ -639,7 +698,7 @@ function NeverLose:BuildCharacterModel(parent, Tab)
 		filled.BackgroundColor3 = accent;
 		filled.BorderSizePixel = 0;
 		filled.Size = UDim2.new(0, 0, 1, 0);
-		filled.ZIndex = 44;
+		filled.ZIndex = 48;
 		filled.Parent = track;
 		local filledCorner = Instance.new("UICorner");
 		filledCorner.CornerRadius = UDim.new(1, 0);
@@ -686,13 +745,13 @@ function NeverLose:BuildCharacterModel(parent, Tab)
 
 	local swatchRow = Instance.new("Frame");
 	swatchRow.BackgroundTransparency = 1;
-	swatchRow.Position = UDim2.new(0, 12, 0, 124);
+	swatchRow.Position = UDim2.new(0, 12, 0, 118);
 	swatchRow.Size = UDim2.new(1, -24, 0, 18);
-	swatchRow.ZIndex = 42;
+	swatchRow.ZIndex = 46;
 	swatchRow.Parent = body;
 	local swatchLayout = Instance.new("UIListLayout");
 	swatchLayout.FillDirection = Enum.FillDirection.Horizontal;
-	swatchLayout.Padding = UDim.new(0, 5);
+	swatchLayout.Padding = UDim.new(0, 6);
 	swatchLayout.SortOrder = Enum.SortOrder.LayoutOrder;
 	swatchLayout.Parent = swatchRow;
 
@@ -704,15 +763,11 @@ function NeverLose:BuildCharacterModel(parent, Tab)
 		swatch.Size = UDim2.fromOffset(18, 18);
 		swatch.LayoutOrder = index;
 		swatch.Text = "";
-		swatch.ZIndex = 43;
+		swatch.ZIndex = 47;
 		swatch.Parent = swatchRow;
 		local swatchCorner = Instance.new("UICorner");
 		swatchCorner.CornerRadius = UDim.new(0, 5);
 		swatchCorner.Parent = swatch;
-		local swatchStroke = Instance.new("UIStroke");
-		swatchStroke.Color = Color3.fromRGB(96, 100, 116);
-		swatchStroke.Transparency = 0.4;
-		swatchStroke.Parent = swatch;
 		swatch.MouseButton1Click:Connect(function()
 			if not current then return end;
 			local entry = NeverLose.PartOverrides[current.name] or {};
@@ -725,15 +780,13 @@ function NeverLose:BuildCharacterModel(parent, Tab)
 	local function selectPart(part)
 		current = part;
 		for _, item in ipairs(parts) do
-			local stroke = strokes[item.name];
-			local button = buttons[item.name];
-			if stroke and button then
+			local edge = edges[item.name];
+			local core = cores[item.name];
+			if edge and core then
 				local active = (item.name == part.name);
-				stroke.Color = active and accent or edgeColor;
-				stroke.Thickness = active and 2.4 or 1.5;
-				stroke.Transparency = active and 0 or 0.15;
-				button.BackgroundColor3 = active and accent or fillColor;
-				button.BackgroundTransparency = active and 0.72 or 0.15;
+				edge.BackgroundColor3 = active and accent or edgeColor;
+				core.BackgroundColor3 = active and accent or fillColor;
+				core.BackgroundTransparency = active and 0.55 or 0;
 			end;
 		end;
 		bodyTitle.Text = "часть: " .. part.name;
@@ -743,29 +796,35 @@ function NeverLose:BuildCharacterModel(parent, Tab)
 	end;
 
 	for _, item in ipairs(parts) do
-		local button = Instance.new("TextButton");
-		button.Name = "Part" .. string.gsub(item.name, " ", "");
-		button.BackgroundColor3 = fillColor;
-		button.BackgroundTransparency = 0.15;
-		button.BorderSizePixel = 0;
-		button.AutoButtonColor = false;
-		button.Text = "";
-		button.Position = UDim2.fromOffset(item.px, item.py);
-		button.Size = UDim2.fromOffset(item.w, item.h);
-		button.ZIndex = 42;
-		button.Parent = model;
-		local corner = Instance.new("UICorner");
-		corner.CornerRadius = UDim.new(0, 6);
-		corner.Parent = button;
-		local stroke = Instance.new("UIStroke");
-		stroke.Color = edgeColor;
-		stroke.Thickness = 1.5;
-		stroke.Transparency = 0.15;
-		stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border;
-		stroke.Parent = button;
-		strokes[item.name] = stroke;
-		buttons[item.name] = button;
-		button.MouseButton1Click:Connect(function()
+		local edge = Instance.new("Frame");
+		edge.Name = "Edge" .. string.gsub(item.name, " ", "");
+		edge.BackgroundColor3 = edgeColor;
+		edge.BorderSizePixel = 0;
+		edge.Position = UDim2.fromOffset(item.px, item.py);
+		edge.Size = UDim2.fromOffset(item.w, item.h);
+		edge.ZIndex = 46;
+		edge.Parent = model;
+		local edgeCorner = Instance.new("UICorner");
+		edgeCorner.CornerRadius = UDim.new(0, 6);
+		edgeCorner.Parent = edge;
+
+		local core = Instance.new("TextButton");
+		core.Name = "Part" .. string.gsub(item.name, " ", "");
+		core.BackgroundColor3 = fillColor;
+		core.BorderSizePixel = 0;
+		core.AutoButtonColor = false;
+		core.Text = "";
+		core.Position = UDim2.fromOffset(2, 2);
+		core.Size = UDim2.new(1, -4, 1, -4);
+		core.ZIndex = 47;
+		core.Parent = edge;
+		local coreCorner = Instance.new("UICorner");
+		coreCorner.CornerRadius = UDim.new(0, 5);
+		coreCorner.Parent = core;
+
+		edges[item.name] = edge;
+		cores[item.name] = core;
+		core.MouseButton1Click:Connect(function()
 			selectPart(item);
 		end);
 	end
@@ -795,6 +854,7 @@ function NeverLose:BuildCharacterModel(parent, Tab)
 	if Tab then
 		Tab.CharacterPreview = holder;
 	end;
+	getgenv().WxCharacterModelBuilt = true;
 	return holder;
 end;
 
@@ -5059,21 +5119,28 @@ function NeverLose:CreateWindow(Config)
 		hatGui.Parent = CoreGui;
 		local hat = Instance.new("ImageLabel");
 		hat.Name = "NewYearHat";
-		hat.AnchorPoint = Vector2.new(0, 1);
-		hat.Size = UDim2.fromOffset(104, 104);
+		hat.Size = UDim2.fromOffset(84, 84);
 		hat.BackgroundTransparency = 1;
 		hat.Image = "rbxassetid://83972998051144";
 		hat.ScaleType = Enum.ScaleType.Fit;
 		hat.Parent = hatGui;
 		NeverLose.HatImage = hat;
 		task.spawn(function()
+			local logoLabel = nil;
 			while hatGui.Parent do
-				local frame = WindowFrame;
-				if frame and frame.Parent and frame.Visible then
-					local position = frame.AbsolutePosition;
-					hat.Position = UDim2.fromOffset(math.floor(position.X), math.floor(position.Y));
+				if not (logoLabel and logoLabel.Parent) then
+					logoLabel = nil;
+					local logoId = Window.Logo or NeverLose.GlobalLogo;
+					for _, item in ipairs(WindowFrame:GetDescendants()) do
+						if item:IsA("ImageLabel") and item.Image == logoId and item.AbsoluteSize.X > 8 then
+							logoLabel = item;
+							break;
+						end;
+					end;
 				end;
-				task.wait(0.03);
+				local origin = logoLabel and logoLabel.AbsolutePosition or WindowFrame.AbsolutePosition;
+				hat.Position = UDim2.fromOffset(math.floor(origin.X - 12), math.floor(origin.Y - 62));
+				task.wait(0.05);
 			end;
 		end);
 	end;
