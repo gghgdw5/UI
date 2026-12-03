@@ -257,6 +257,7 @@ NeverLose.KeybindActive = setmetatable({}, { __mode = "k" });
 
 NeverLose.Theme = "dark";
 NeverLose.ThemeBase = setmetatable({}, { __mode = "k" });
+NeverLose.ThemeList = setmetatable({}, { __mode = "v" });
 NeverLose.Snow = { On = false, Amount = 80, Gui = nil, Conn = nil };
 
 function NeverLose:SetSnow(on, amount)
@@ -348,16 +349,49 @@ local function themeOnAccent(obj)
 	return false;
 end;
 
+local function themeCapture(color, kind)
+	local map = NeverLose.ThemeMap;
+	if NeverLose.Theme ~= "light" or not map then return color end;
+	local level = themeLevel(color);
+	local position, value;
+	if kind == "bg" then
+		position = math.clamp((0.975 - level) / 0.075, 0, 1);
+		value = map.bgLow + position * map.bgSpan;
+	elseif kind == "fg" then
+		position = math.clamp((0.44 - level) / 0.37, 0, 1);
+		value = map.fgLow + position * map.fgSpan;
+	else
+		position = math.clamp((0.80 - level) / 0.26, 0, 1);
+		value = map.stLow + position * map.stSpan;
+	end;
+	value = math.clamp(value, 0, 1);
+	return Color3.new(value, value, math.min(1, value + 0.01));
+end;
+
+local function themeSanitize(color, kind)
+	local level = themeLevel(color);
+	local map = NeverLose.ThemeMap;
+	if kind == "bg" and level > 0.72 and NeverLose.Theme ~= "light" then
+		local value = map and map.bgLow or 0.05;
+		return Color3.new(value, value, math.min(1, value + 0.012));
+	end;
+	if kind == "fg" and level < 0.22 and NeverLose.Theme ~= "light" then
+		local value = map and (map.fgLow + map.fgSpan) or 0.9;
+		return Color3.new(value, value, math.min(1, value + 0.01));
+	end;
+	return color;
+end;
+
 local function themeEntry(obj)
 	local stored = NeverLose.ThemeBase;
 	local entry = stored[obj];
 	if entry then return entry end;
 	entry = {};
 	if obj:IsA("Frame") or obj:IsA("ScrollingFrame") or obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox") then
-		entry.bg = obj.BackgroundColor3;
+		entry.bg = themeCapture(obj.BackgroundColor3, "bg");
 	end;
 	if obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox") then
-		entry.fg = obj.TextColor3;
+		entry.fg = themeCapture(obj.TextColor3, "fg");
 	end;
 	if obj:IsA("ImageLabel") or obj:IsA("ImageButton") then
 		entry.img = obj.ImageColor3;
@@ -365,10 +399,41 @@ local function themeEntry(obj)
 	local stroke = obj:FindFirstChildOfClass("UIStroke");
 	if stroke then
 		entry.stroke = stroke;
-		entry.strokeColor = stroke.Color;
+		entry.strokeColor = themeCapture(stroke.Color, "stroke");
 	end;
 	stored[obj] = entry;
+	local tracked = NeverLose.ThemeList;
+	tracked[#tracked + 1] = obj;
 	return entry;
+end;
+
+local function themeGc()
+	local tracked = NeverLose.ThemeList;
+	local write = 1;
+	for read = 1, #tracked do
+		local value = tracked[read];
+		if value then
+			tracked[write] = value;
+			write = write + 1;
+		end;
+	end;
+	for index = write, #tracked do
+		tracked[index] = nil;
+	end;
+end;
+
+local function themeEach(callback)
+	local root = NeverLose.ScreenGui;
+	if root then
+		for _, obj in ipairs(root:GetDescendants()) do
+			if obj:IsA("GuiObject") then callback(obj) end;
+		end;
+	end;
+	local tracked = NeverLose.ThemeList;
+	for index = 1, #tracked do
+		local obj = tracked[index];
+		if obj and not (root and obj:IsDescendantOf(root)) then callback(obj) end;
+	end;
 end;
 
 local function themeTargets()
@@ -401,34 +466,33 @@ local function themeDiffers(first, second)
 end;
 
 function NeverLose:RefreshTheme()
-	if NeverLose.Theme ~= "light" then return end;
 	local root = NeverLose.ScreenGui;
 	if not root then return end;
+	local light = (NeverLose.Theme == "light");
 	local background, text, stroke, image = themeTargets();
-	if not background then return end;
 	local mark, snowLayer = NeverLose.ThemeMark, NeverLose.SnowLayer;
-	for _, obj in ipairs(root:GetDescendants()) do
+	themeEach(function(obj)
 		if not themeSkipped(obj, mark, snowLayer) then
 			local entry = themeEntry(obj);
 			local accent = themeOnAccent(obj);
 			if entry.bg and themeNeutral(entry.bg) then
-				local value = background(themeLevel(entry.bg));
+				local value = light and background and background(themeLevel(entry.bg)) or themeSanitize(entry.bg, "bg");
 				if themeDiffers(obj.BackgroundColor3, value) then obj.BackgroundColor3 = value end;
 			end;
 			if entry.fg and themeNeutral(entry.fg) and not accent then
-				local value = text(themeLevel(entry.fg));
+				local value = light and text and text(themeLevel(entry.fg)) or themeSanitize(entry.fg, "fg");
 				if themeDiffers(obj.TextColor3, value) then obj.TextColor3 = value end;
 			end;
 			if entry.img and themeNeutral(entry.img) then
-				local value = image(themeLevel(entry.img));
+				local value = light and image and image(themeLevel(entry.img)) or nil;
 				if value and themeDiffers(obj.ImageColor3, value) then obj.ImageColor3 = value end;
 			end;
 			if entry.stroke and entry.stroke.Parent and themeNeutral(entry.strokeColor) then
-				local value = stroke(themeLevel(entry.strokeColor));
+				local value = light and stroke and stroke(themeLevel(entry.strokeColor)) or themeSanitize(entry.strokeColor, "stroke");
 				if themeDiffers(entry.stroke.Color, value) then entry.stroke.Color = value end;
 			end;
 		end;
-	end;
+	end);
 end;
 
 function NeverLose:SetTheme(mode)
@@ -439,9 +503,10 @@ function NeverLose:SetTheme(mode)
 	local fade = TweenInfo.new(0.28, Enum.EasingStyle.Quad, Enum.EasingDirection.Out);
 	local mark, snowLayer = NeverLose.ThemeMark, NeverLose.SnowLayer;
 
+	themeGc();
 	local items = {};
 	local backgrounds, texts, strokes = {}, {}, {};
-	for _, obj in ipairs(root:GetDescendants()) do
+	themeEach(function(obj)
 		if not themeSkipped(obj, mark, snowLayer) then
 			local entry = themeEntry(obj);
 			local accent = themeOnAccent(obj);
@@ -456,7 +521,7 @@ function NeverLose:SetTheme(mode)
 				strokes[#strokes + 1] = themeLevel(entry.strokeColor);
 			end;
 		end;
-	end;
+	end);
 
 	local function range(list)
 		local low, high = 1, 0;
@@ -491,10 +556,10 @@ function NeverLose:SetTheme(mode)
 			end;
 		else
 			if entry.bg and themeNeutral(entry.bg) then
-				jobs[#jobs + 1] = { record.obj, "BackgroundColor3", entry.bg };
+				jobs[#jobs + 1] = { record.obj, "BackgroundColor3", themeSanitize(entry.bg, "bg") };
 			end;
 			if entry.fg and themeNeutral(entry.fg) and not record.accent then
-				jobs[#jobs + 1] = { record.obj, "TextColor3", entry.fg };
+				jobs[#jobs + 1] = { record.obj, "TextColor3", themeSanitize(entry.fg, "fg") };
 			end;
 			if entry.img then
 				jobs[#jobs + 1] = { record.obj, "ImageColor3", entry.img };
@@ -514,19 +579,13 @@ function NeverLose:SetTheme(mode)
 		end;
 	end);
 
-	if light then
-		if not NeverLose.ThemeWatch then
-			NeverLose.ThemeWatch = RunService.Heartbeat:Connect(function()
-				if NeverLose.Theme ~= "light" then return end;
-				local now = os.clock();
-				if now - (NeverLose.ThemeWatchAt or 0) < 0.25 then return end;
-				NeverLose.ThemeWatchAt = now;
-				pcall(function() NeverLose:RefreshTheme() end);
-			end);
-		end;
-	elseif NeverLose.ThemeWatch then
-		pcall(function() NeverLose.ThemeWatch:Disconnect() end);
-		NeverLose.ThemeWatch = nil;
+	if not NeverLose.ThemeWatch then
+		NeverLose.ThemeWatch = RunService.Heartbeat:Connect(function()
+			local now = os.clock();
+			if now - (NeverLose.ThemeWatchAt or 0) < 0.35 then return end;
+			NeverLose.ThemeWatchAt = now;
+			pcall(function() NeverLose:RefreshTheme() end);
+		end);
 	end;
 
 	pcall(function()
