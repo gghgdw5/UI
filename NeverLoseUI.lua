@@ -2564,6 +2564,278 @@ function NeverLose:RegisiterHandler(Handler: Frame , Signal)
 		return SliderLib;
 	end;
 
+	function handle:AddRangeSlider(Config)
+		Config = NeverLose:ProcessParams(Config , {
+			DefaultMin = 0,
+			DefaultMax = 10,
+			Min = 0,
+			Max = 10,
+			Rounding = 0,
+			Flag = nil,
+			Size = 125,
+			Callback = EmptyFunction,
+		});
+
+		local RangeLib = {};
+		local lowValue = math.clamp(Config.DefaultMin, Config.Min, Config.Max);
+		local highValue = math.clamp(Config.DefaultMax, Config.Min, Config.Max);
+		if highValue < lowValue then lowValue, highValue = highValue, lowValue end;
+
+		local span = math.max(Config.Max - Config.Min, 0.0001);
+		local function ScaleOf(value)
+			return math.clamp((value - Config.Min) / span, 0, 1);
+		end;
+
+		local MaxTextSize = TextService:GetTextSize(
+			string.rep("0", (Config.Rounding + #tostring(Config.Max)) + 1).." - "..string.rep("0", (Config.Rounding + #tostring(Config.Max)) + 1),
+			10,
+			Enum.Font.Gotham,
+			Vector2.new(math.huge, math.huge)
+		);
+
+		local BoxWidth = MaxTextSize.X + 2;
+
+		local Slider = Instance.new("Frame")
+		local ValueFrame = Instance.new("Frame")
+		local ValueCorner = Instance.new("UICorner")
+		local ValueStroke = Instance.new("UIStroke")
+		local ValueLabel = Instance.new("TextLabel")
+		local SlideMain = Instance.new("Frame")
+		local Track = Instance.new("Frame")
+		local TrackCorner = Instance.new("UICorner")
+		local Selected = Instance.new("Frame")
+		local SelectedCorner = Instance.new("UICorner")
+		local LowKnob = Instance.new("Frame")
+		local LowCorner = Instance.new("UICorner")
+		local HighKnob = Instance.new("Frame")
+		local HighCorner = Instance.new("UICorner")
+		local SliderCorner = Instance.new("UICorner")
+
+		Slider.Name = NeverLose.RandomString();
+		Slider.Parent = Handler
+		Slider.BackgroundColor3 = Color3.fromRGB(26, 28, 36)
+		Slider.BackgroundTransparency = 1.000
+		Slider.BorderColor3 = Color3.fromRGB(0, 0, 0)
+		Slider.BorderSizePixel = 0
+		Slider.ClipsDescendants = false
+		Slider.Size = UDim2.new(0, Config.Size, 0, 18)
+		Slider.ZIndex = ZINdex + 13
+		Slider.LayoutOrder = -(#Handler:GetChildren() + 5)
+
+		SliderCorner.CornerRadius = UDim.new(0, 4)
+		SliderCorner.Parent = Slider
+
+		ValueFrame.Name = NeverLose.RandomString();
+		ValueFrame.Parent = Slider
+		ValueFrame.AnchorPoint = Vector2.new(1, 0)
+		ValueFrame.BackgroundColor3 = Color3.fromRGB(26, 28, 36)
+		ValueFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
+		ValueFrame.BorderSizePixel = 0
+		ValueFrame.ClipsDescendants = true
+		ValueFrame.Position = UDim2.new(1, 0, 0, 0)
+		ValueFrame.Size = UDim2.new(0, BoxWidth, 0, 18)
+		ValueFrame.ZIndex = ZINdex + 13
+
+		ValueCorner.CornerRadius = UDim.new(0, 4)
+		ValueCorner.Parent = ValueFrame
+
+		ValueStroke.Transparency = 0.650
+		ValueStroke.Color = Color3.fromRGB(45, 48, 58)
+		ValueStroke.Parent = ValueFrame
+
+		ValueLabel.Name = NeverLose.RandomString();
+		ValueLabel.Parent = ValueFrame
+		ValueLabel.BackgroundTransparency = 1.000
+		ValueLabel.BorderSizePixel = 0
+		ValueLabel.Position = UDim2.new(0, 0, 0, 0)
+		ValueLabel.Size = UDim2.new(1, 0, 1, 0)
+		ValueLabel.ZIndex = ZINdex + 14
+		ValueLabel.Font = Enum.Font.Gotham
+		ValueLabel.Text = ""
+		ValueLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+		ValueLabel.TextSize = 10.000
+		ValueLabel.TextTransparency = 0.350
+		ValueLabel.TextXAlignment = Enum.TextXAlignment.Center
+
+		SlideMain.Name = NeverLose.RandomString();
+		SlideMain.Parent = Slider
+		SlideMain.AnchorPoint = Vector2.new(0, 0.5)
+		SlideMain.BackgroundTransparency = 1.000
+		SlideMain.BorderSizePixel = 0
+		SlideMain.Position = UDim2.new(0, 0, 0.5, 0)
+		SlideMain.Size = UDim2.new(1, -(BoxWidth + 11), 0, 18)
+		SlideMain.ZIndex = ZINdex + 13
+
+		Track.Name = NeverLose.RandomString();
+		Track.Parent = SlideMain
+		Track.AnchorPoint = Vector2.new(0, 0.5)
+		Track.BackgroundColor3 = Color3.fromRGB(30, 29, 36)
+		Track.BorderSizePixel = 0
+		Track.Position = UDim2.new(0, 0, 0.5, 0)
+		Track.Size = UDim2.new(1, 0, 0, 5)
+		Track.ZIndex = ZINdex + 13
+
+		TrackCorner.CornerRadius = UDim.new(1, 0)
+		TrackCorner.Parent = Track
+
+		Selected.Name = NeverLose.RandomString();
+		Selected.Parent = Track
+		Selected.AnchorPoint = Vector2.new(0, 0.5)
+		Selected.BackgroundColor3 = NeverLose.AccentColor
+		Selected.BorderSizePixel = 0
+		Selected.Position = UDim2.new(0, 0, 0.5, 0)
+		Selected.Size = UDim2.new(0, 0, 1, 0)
+		Selected.ZIndex = ZINdex + 14
+
+		SelectedCorner.CornerRadius = UDim.new(1, 0)
+		SelectedCorner.Parent = Selected
+
+		LowKnob.Name = "LowKnob";
+		LowKnob.Parent = SlideMain
+		LowKnob.AnchorPoint = Vector2.new(0.5, 0.5)
+		LowKnob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+		LowKnob.BorderSizePixel = 0
+		LowKnob.Position = UDim2.new(0, 0, 0.5, 0)
+		LowKnob.Size = UDim2.new(0, 10, 0, 10)
+		LowKnob.ZIndex = ZINdex + 15
+
+		LowCorner.CornerRadius = UDim.new(1, 0)
+		LowCorner.Parent = LowKnob
+
+		HighKnob.Name = "HighKnob";
+		HighKnob.Parent = SlideMain
+		HighKnob.AnchorPoint = Vector2.new(0.5, 0.5)
+		HighKnob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+		HighKnob.BorderSizePixel = 0
+		HighKnob.Position = UDim2.new(1, 0, 0.5, 0)
+		HighKnob.Size = UDim2.new(0, 10, 0, 10)
+		HighKnob.ZIndex = ZINdex + 15
+
+		HighCorner.CornerRadius = UDim.new(1, 0)
+		HighCorner.Parent = HighKnob
+
+		local function Format(value)
+			if Config.Nums and Config.Nums[value] then return tostring(Config.Nums[value]) end;
+			return tostring(value);
+		end;
+
+		local function Draw(animate)
+			local lowScale = ScaleOf(lowValue);
+			local highScale = ScaleOf(highValue);
+			if highScale < lowScale then lowScale, highScale = highScale, lowScale end;
+			ValueLabel.Text = Format(lowValue).." - "..Format(highValue);
+			if animate then
+				NeverLose.PlayAnimate(LowKnob, SlowyTween, { Position = UDim2.fromScale(lowScale, 0.5) });
+				NeverLose.PlayAnimate(HighKnob, SlowyTween, { Position = UDim2.fromScale(highScale, 0.5) });
+				NeverLose.PlayAnimate(Selected, SlowyTween, {
+					Position = UDim2.fromScale(lowScale, 0.5),
+					Size = UDim2.fromScale(math.max(highScale - lowScale, 0.0001), 1),
+				});
+			else
+				LowKnob.Position = UDim2.fromScale(lowScale, 0.5);
+				HighKnob.Position = UDim2.fromScale(highScale, 0.5);
+				Selected.Position = UDim2.fromScale(lowScale, 0.5);
+				Selected.Size = UDim2.fromScale(math.max(highScale - lowScale, 0.0001), 1);
+			end;
+		end;
+
+		RangeLib.SetRender = LPH_NO_VIRTUALIZE(function(value)
+			if value then
+				NeverLose.PlayAnimate(ValueFrame, SlowyTween, { BackgroundTransparency = 0 });
+				NeverLose.PlayAnimate(ValueStroke, SlowyTween, { Transparency = 0.650 });
+				NeverLose.PlayAnimate(ValueLabel, SlowyTween, { TextTransparency = 0.350 });
+				NeverLose.PlayAnimate(Track, SlowyTween, { BackgroundTransparency = 0 });
+				NeverLose.PlayAnimate(Selected, SlowyTween, { BackgroundTransparency = 0 });
+				NeverLose.PlayAnimate(LowKnob, SlowyTween, { BackgroundTransparency = 0 });
+				NeverLose.PlayAnimate(HighKnob, SlowyTween, { BackgroundTransparency = 0 });
+			else
+				NeverLose.PlayAnimate(ValueFrame, SlowyTween, { BackgroundTransparency = 1 });
+				NeverLose.PlayAnimate(ValueStroke, SlowyTween, { Transparency = 1 });
+				NeverLose.PlayAnimate(ValueLabel, SlowyTween, { TextTransparency = 1 });
+				NeverLose.PlayAnimate(Track, SlowyTween, { BackgroundTransparency = 1 });
+				NeverLose.PlayAnimate(Selected, SlowyTween, { BackgroundTransparency = 1 });
+				NeverLose.PlayAnimate(LowKnob, SlowyTween, { BackgroundTransparency = 1 });
+				NeverLose.PlayAnimate(HighKnob, SlowyTween, { BackgroundTransparency = 1 });
+			end;
+		end);
+
+		RangeLib.SetRender(Signal:GetValue());
+		RangeLib.Signal = Signal:Connect(RangeLib.SetRender);
+
+		local activeKnob = "low";
+		local IsHold = false;
+
+		local function ValueFromInput(input)
+			local scale = math.clamp((input.Position.X - SlideMain.AbsolutePosition.X) / math.max(SlideMain.AbsoluteSize.X, 1), 0, 1);
+			return NeverLose.Rounding(Config.Min + span * scale, Config.Rounding);
+		end;
+
+		local function Apply(input)
+			local value = ValueFromInput(input);
+			if activeKnob == "low" then
+				lowValue = math.min(value, highValue);
+			else
+				highValue = math.max(value, lowValue);
+			end;
+			Draw(false);
+			Config.Callback(lowValue, highValue);
+		end;
+
+		SlideMain.InputBegan:Connect(LPH_NO_VIRTUALIZE(function(input)
+			if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end;
+			local scale = math.clamp((input.Position.X - SlideMain.AbsolutePosition.X) / math.max(SlideMain.AbsoluteSize.X, 1), 0, 1);
+			if math.abs(scale - ScaleOf(lowValue)) <= math.abs(scale - ScaleOf(highValue)) then
+				activeKnob = "low";
+			else
+				activeKnob = "high";
+			end;
+			IsHold = true;
+			Apply(input);
+		end));
+
+		SlideMain.InputEnded:Connect(LPH_NO_VIRTUALIZE(function(input)
+			if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end;
+			IsHold = false;
+		end));
+
+		UserInputService.InputChanged:Connect(LPH_NO_VIRTUALIZE(function(input)
+			if not IsHold then return end;
+			if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then return end;
+			Apply(input);
+		end));
+
+		UserInputService.InputEnded:Connect(LPH_NO_VIRTUALIZE(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				IsHold = false;
+			end;
+		end));
+
+		function RangeLib:GetValue()
+			return lowValue, highValue;
+		end;
+
+		function RangeLib:SetValue(newLow, newHigh)
+			lowValue = math.clamp(newLow or lowValue, Config.Min, Config.Max);
+			highValue = math.clamp(newHigh or highValue, Config.Min, Config.Max);
+			if highValue < lowValue then lowValue, highValue = highValue, lowValue end;
+			Draw(true);
+			Config.Callback(lowValue, highValue);
+		end;
+
+		function RangeLib:SetColor(color)
+			if typeof(color) == "Color3" then
+				Selected.BackgroundColor3 = color;
+			end;
+		end;
+
+		if Config.Flag then
+			NeverLose.Flags[Config.Flag] = RangeLib;
+		end;
+
+		Draw(false);
+		return RangeLib;
+	end;
+
 	function handle:AddOption(GearIcon)
 		local Option = Instance.new("Frame")
 		local Icon = Instance.new("TextLabel")
