@@ -200,7 +200,7 @@ NeverLose.Scales = {
 NeverLose.IconColor = Color3.fromRGB(255, 255, 255);
 NeverLose.ScreenGui = GlobalWindow;
 NeverLose.Flags = {};
-NeverLose.AccentColor = Color3.fromRGB(116, 94, 230);
+NeverLose.AccentColor = Color3.fromRGB(122, 132, 224);
 NeverLose.MainColor = Color3.fromRGB(8, 8, 13);
 NeverLose.RegisiteryColor = {};
 NeverLose.NameRegisitry = {};
@@ -3976,7 +3976,7 @@ function NeverLose:RegisiterItem(Frame: Frame , Signel)
 		BasedLabel.ZIndex = LayerIndex + 9
 		BasedLabel.Font = Enum.Font.GothamMedium
 		BasedLabel.Text = Name
-		BasedLabel.TextColor3 = Color or Color3.fromRGB(138, 116, 255)
+		BasedLabel.TextColor3 = Color or Color3.fromRGB(152, 160, 238)
 		BasedLabel.TextSize = 16.000
 		BasedLabel.TextTransparency = 0
 		BasedLabel.TextXAlignment = Enum.TextXAlignment.Left
@@ -4285,6 +4285,8 @@ function NeverLose:RegisiterItem(Frame: Frame , Signel)
 			end;
 		end);
 
+		Button.Root = ButtonFrame;
+		Button.Label = BasedLabel;
 		if Config.ToolTip then
 			Button.ToolTip = NeverLose:CreateToolTips(ButtonFrame , Config.Name , Config.ToolTip);
 		end;
@@ -4916,7 +4918,7 @@ function NeverLose:CreateWindow(Config)
 	WindowName.TextSize = 24.000
 	WindowName.TextXAlignment = Enum.TextXAlignment.Left
 	local NameGrad = Instance.new("UIGradient")
-	NameGrad.Color = ColorSequence.new(Color3.fromRGB(255, 255, 255), Color3.fromRGB(190, 180, 255), Color3.fromRGB(255, 255, 255))
+	NameGrad.Color = ColorSequence.new(Color3.fromRGB(255, 255, 255), Color3.fromRGB(198, 204, 248), Color3.fromRGB(255, 255, 255))
 	NameGrad.Parent = WindowName
 	task.spawn(function()
 		while WindowName and WindowName.Parent do
