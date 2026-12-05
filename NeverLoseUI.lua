@@ -5780,9 +5780,9 @@ function NeverLose:CreateWindow(Config)
 			img.Image = Config.Icon;
 			img.Name = "WraithTabImg";
 			img.ScaleType = Enum.ScaleType.Fit;
-			local tabName = string.lower(tostring(Config.Name)); img.Size = UDim2.new(0, 20, 0, 20); img.ScaleType = Enum.ScaleType.Fit; img.AnchorPoint = Vector2.new(0.5, 0.5); img.Position = UDim2.new(0, 14, 0.5, 0);
+			img.Size = (Config.Name == "defense") and UDim2.new(0, 28, 0, 28) or (Config.Name == "target") and UDim2.new(0, 20, 0, 20) or UDim2.new(0, 16, 0, 16);
 			img.AnchorPoint = Vector2.new(0, 0.5);
-			img.Position = UDim2.new(0, 14, 0.5, 0); img.AnchorPoint = Vector2.new(0.5, 0.5);
+			img.Position = (Config.Name == "defense") and UDim2.new(0, 0, 0.5, 0) or (Config.Name == "target") and UDim2.new(0, 4, 0.5, 0) or UDim2.new(0, 5, 0.5, 0);
 			img:SetAttribute('BX', img.Position.X.Offset);
 			img.ZIndex = 9;
 			img.Parent = TabButton;
@@ -5792,8 +5792,9 @@ function NeverLose:CreateWindow(Config)
 			_wimg.BackgroundTransparency = 1;
 			_wimg.Image = _wasset;
 			_wimg.Name = "WraithTabImg";
-			_wimg.Size = UDim2.new(0, 20, 0, 20); _wimg.AnchorPoint = Vector2.new(0.5, 0.5); _wimg.Position = UDim2.new(0, 14, 0.5, 0);
-			_wimg.Position = UDim2.new(0, 14, 0.5, 0);
+			_wimg.Size = (Config.Name == "defense") and UDim2.new(0, 28, 0, 28) or (Config.Name == "target") and UDim2.new(0, 20, 0, 20) or UDim2.new(0, 16, 0, 16);
+			_wimg.AnchorPoint = Vector2.new(0, 0.5);
+			_wimg.Position = (Config.Name == "defense") and UDim2.new(0, 0, 0.5, 0) or (Config.Name == "target") and UDim2.new(0, 4, 0.5, 0) or UDim2.new(0, 5, 0.5, 0);
 			_wimg.ScaleType = Enum.ScaleType.Fit;
 			_wimg.Parent = TabButton;
 			TabIcon.Text = "";
@@ -5920,7 +5921,7 @@ function NeverLose:CreateWindow(Config)
 					Position = UDim2.new(0, 8, 0.5, 0)
 				})
 				local _ti = TabButton:FindFirstChild("WraithTabImg");
-				if _ti then NeverLose.PlayAnimate(_ti, TabTween, { ImageColor3 = NeverLose.AccentColor, Position = UDim2.new(0, (_ti:GetAttribute('BX') or 14) + 2, 0.5, 0) }) end
+				if _ti then NeverLose.PlayAnimate(_ti, TabTween, { ImageColor3 = NeverLose.AccentColor, Position = UDim2.new(0, (_ti:GetAttribute('BX') or 5) + 6, 0.5, 0) }) end
 
 				NeverLose.PlayAnimate(TabContentLabel , TabTween , {
 					TextTransparency = 0,
@@ -5938,7 +5939,7 @@ function NeverLose:CreateWindow(Config)
 					Position = UDim2.new(0, 2, 0.5, 0)
 				})
 				local _ti2 = TabButton:FindFirstChild("WraithTabImg");
-				if _ti2 then NeverLose.PlayAnimate(_ti2, TabTween, { ImageColor3 = Color3.fromRGB(252, 252, 252), Position = UDim2.new(0, _ti2:GetAttribute('BX') or 14, 0.5, 0) }) end
+				if _ti2 then NeverLose.PlayAnimate(_ti2, TabTween, { ImageColor3 = Color3.fromRGB(252, 252, 252), Position = UDim2.new(0, _ti2:GetAttribute('BX') or 5, 0.5, 0) }) end
 
 				NeverLose.PlayAnimate(TabContentLabel , TabTween , {
 					TextTransparency = 0.5,
