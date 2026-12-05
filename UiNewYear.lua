@@ -3571,10 +3571,71 @@ function NeverLose:RegisiterHandler(Handler: Frame , Signal)
 			UIListLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
 			UIListLayout.SortOrder = Enum.SortOrder.LayoutOrder
 
+local function dropdownHeight()
+    local extra = DropdownLib.SearchHeight or 0;
+    return math.min(UIListLayout.AbsoluteContentSize.Y + 5 + extra, 250 + extra);
+end;
+
+local function layoutScroll()
+    if DropdownLib.SearchHeight then
+        DropdownScrollFrame.AnchorPoint = Vector2.new(0.5, 0)
+        DropdownScrollFrame.Position = UDim2.new(0.5, 0, 0, 26)
+        DropdownScrollFrame.Size = UDim2.new(1, -5, 1, -29)
+    else
+        DropdownScrollFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+        DropdownScrollFrame.Position = UDim2.new(0.5, 0, 0.5, 0)
+        DropdownScrollFrame.Size = UDim2.new(1, -5, 1, -5)
+    end;
+end;
+
+if #Config.Values >= 8 then
+    DropdownLib.SearchHeight = 26;
+    local SearchWrap = Instance.new("Frame")
+    SearchWrap.Name = NeverLose.RandomString();
+    SearchWrap.Parent = DropdownHandler
+    SearchWrap.AnchorPoint = Vector2.new(0.5, 0)
+    SearchWrap.BackgroundColor3 = Color3.fromRGB(26, 28, 36)
+    SearchWrap.BackgroundTransparency = 0.2
+    SearchWrap.BorderSizePixel = 0
+    SearchWrap.Position = UDim2.new(0.5, 0, 0, 4)
+    SearchWrap.Size = UDim2.new(1, -10, 0, 18)
+    SearchWrap.ZIndex = ZINdex + 127
+    local WrapCorner = Instance.new("UICorner")
+    WrapCorner.CornerRadius = UDim.new(0, 5)
+    WrapCorner.Parent = SearchWrap
+    local SearchBox = Instance.new("TextBox")
+    SearchBox.Name = NeverLose.RandomString();
+    SearchBox.Parent = SearchWrap
+    SearchBox.BackgroundTransparency = 1
+    SearchBox.Position = UDim2.fromOffset(7, 0)
+    SearchBox.Size = UDim2.new(1, -14, 1, 0)
+    SearchBox.Font = Enum.Font.Gotham
+    SearchBox.TextSize = 11
+    SearchBox.Text = ""
+    SearchBox.PlaceholderText = "search..."
+    SearchBox.PlaceholderColor3 = Color3.fromRGB(120, 124, 142)
+    SearchBox.TextColor3 = Color3.fromRGB(240, 240, 248)
+    SearchBox.TextXAlignment = Enum.TextXAlignment.Left
+    SearchBox.ClearTextOnFocus = false
+    SearchBox.ZIndex = ZINdex + 128
+    DropdownLib.SearchBox = SearchBox
+    NeverLose:AddSignal(SearchBox:GetPropertyChangedSignal("Text"):Connect(function()
+        DropdownLib.Query = string.lower(SearchBox.Text or "");
+        pcall(function() DropdownLib:Generate() end);
+        pcall(function()
+            NeverLose.PlayAnimate(DropdownHandler , SlowyTween , {
+                Size = UDim2.new(0, (Dropdown.AbsoluteSize.X + 5) + DropdownLib.ExtentSize, 0, dropdownHeight());
+            });
+        end);
+    end));
+end;
+
+layoutScroll();
+
 			NeverLose:AddSignal(UIListLayout:GetPropertyChangedSignal('AbsoluteContentSize'):Connect(LPH_NO_VIRTUALIZE(function()
 				DropdownScrollFrame.CanvasSize = UDim2.fromOffset(0,UIListLayout.AbsoluteContentSize.Y)
 				NeverLose.PlayAnimate(DropdownHandler , SlowyTween , {
-					Size = UDim2.new(0, (Dropdown.AbsoluteSize.X + 5) + DropdownLib.ExtentSize, 0, math.min(UIListLayout.AbsoluteContentSize.Y + 5, 250));
+					Size = UDim2.new(0, (Dropdown.AbsoluteSize.X + 5) + DropdownLib.ExtentSize, 0, dropdownHeight());
 				})
 			end)));
 
@@ -3595,13 +3656,18 @@ function NeverLose:RegisiterHandler(Handler: Frame , Signal)
 				if value then
 					Shadow:Render(true);
 
-					DropdownHandler.Size = UDim2.new(0, (Dropdown.AbsoluteSize.X + 5) + DropdownLib.ExtentSize, 0, math.min(UIListLayout.AbsoluteContentSize.Y + 5, 250));
+					DropdownHandler.Size = UDim2.new(0, (Dropdown.AbsoluteSize.X + 5) + DropdownLib.ExtentSize, 0, dropdownHeight());
 
 					SetPosition();
 
 					NeverLose.PlayAnimate(DropdownHandler , SlowyTween , {
 						BackgroundTransparency = 0.035
 					})
+
+					DropdownLib.Query = "";
+					if DropdownLib.SearchBox and DropdownLib.SearchBox.Text ~= "" then
+						DropdownLib.SearchBox.Text = "";
+					end;
 
 					if Config.AutoUpdate then
 						DropdownLib:Generate();
@@ -3657,6 +3723,7 @@ function NeverLose:RegisiterHandler(Handler: Frame , Signal)
 		end);
 
 		function DropdownLib:Generate()
+			DropdownLib.ExtentSize = 0;
 			for i,v in next , DropdownLib.RootItem:GetChildren() do
 				if v:IsA('Frame') then
 					v:Destroy();
@@ -3672,6 +3739,12 @@ function NeverLose:RegisiterHandler(Handler: Frame , Signal)
 
 			local Lastone;
 			for i,Value in next , Config.Values do
+				if DropdownLib.Query and DropdownLib.Query ~= "" then
+					local isSectionItem = (typeof(Value) == "table" and (Value.Section ~= nil or Value.Divider == true))
+					if isSectionItem or not string.find(string.lower(tostring(Value)), DropdownLib.Query, 1, true) then
+						continue
+					end
+				end
 				local isSec = (typeof(Value) == "table" and (Value.Section ~= nil or Value.Divider == true))
 				if isSec then
 					local SecFrame = Instance.new("Frame")
@@ -5762,9 +5835,9 @@ function NeverLose:CreateWindow(Config)
 			img.Image = Config.Icon;
 			img.Name = "WraithTabImg";
 			img.ScaleType = Enum.ScaleType.Fit;
-			local tabName = string.lower(tostring(Config.Name)); img.Size = (tabName == "defense") and UDim2.new(0, 28, 0, 28) or (tabName == "target") and UDim2.new(0, 20, 0, 20) or (tabName == "grabs") and UDim2.new(0, 19, 0, 19) or UDim2.new(0, 16, 0, 16);
+			local tabName = string.lower(tostring(Config.Name)); img.Size = UDim2.new(0, 20, 0, 20); img.ScaleType = Enum.ScaleType.Fit; img.AnchorPoint = Vector2.new(0.5, 0.5); img.Position = UDim2.new(0, 14, 0.5, 0);
 			img.AnchorPoint = Vector2.new(0, 0.5);
-			img.Position = (tabName == "defense") and UDim2.new(0, 0, 0.5, 0) or (tabName == "target") and UDim2.new(0, 4, 0.5, 0) or (tabName == "grabs") and UDim2.new(0, 2, 0.5, 0) or UDim2.new(0, 5, 0.5, 0);
+			img.Position = UDim2.new(0, 14, 0.5, 0); img.AnchorPoint = Vector2.new(0.5, 0.5);
 			img:SetAttribute('BX', img.Position.X.Offset);
 			img.ZIndex = 9;
 			img.Parent = TabButton;
@@ -5774,9 +5847,8 @@ function NeverLose:CreateWindow(Config)
 			_wimg.BackgroundTransparency = 1;
 			_wimg.Image = _wasset;
 			_wimg.Name = "WraithTabImg";
-			_wimg.Size = (tabName == "defense") and UDim2.new(0, 28, 0, 28) or (tabName == "target") and UDim2.new(0, 20, 0, 20) or UDim2.new(0, 16, 0, 16);
-			_wimg.AnchorPoint = Vector2.new(0, 0.5);
-			_wimg.Position = (Config.Name == "defense") and UDim2.new(0, 0, 0.5, 0) or (Config.Name == "target") and UDim2.new(0, 4, 0.5, 0) or UDim2.new(0, 5, 0.5, 0);
+			_wimg.Size = UDim2.new(0, 20, 0, 20); _wimg.AnchorPoint = Vector2.new(0.5, 0.5); _wimg.Position = UDim2.new(0, 14, 0.5, 0);
+			_wimg.Position = UDim2.new(0, 14, 0.5, 0);
 			_wimg.ScaleType = Enum.ScaleType.Fit;
 			_wimg.Parent = TabButton;
 			TabIcon.Text = "";
@@ -5903,7 +5975,7 @@ function NeverLose:CreateWindow(Config)
 					Position = UDim2.new(0, 8, 0.5, 0)
 				})
 				local _ti = TabButton:FindFirstChild("WraithTabImg");
-				if _ti then NeverLose.PlayAnimate(_ti, TabTween, { ImageColor3 = NeverLose.AccentColor, Position = UDim2.new(0, (_ti:GetAttribute('BX') or 5) + 6, 0.5, 0) }) end
+				if _ti then NeverLose.PlayAnimate(_ti, TabTween, { ImageColor3 = NeverLose.AccentColor, Position = UDim2.new(0, (_ti:GetAttribute('BX') or 14) + 2, 0.5, 0) }) end
 
 				NeverLose.PlayAnimate(TabContentLabel , TabTween , {
 					TextTransparency = 0,
@@ -5921,7 +5993,7 @@ function NeverLose:CreateWindow(Config)
 					Position = UDim2.new(0, 2, 0.5, 0)
 				})
 				local _ti2 = TabButton:FindFirstChild("WraithTabImg");
-				if _ti2 then NeverLose.PlayAnimate(_ti2, TabTween, { ImageColor3 = Color3.fromRGB(252, 252, 252), Position = UDim2.new(0, _ti2:GetAttribute('BX') or 5, 0.5, 0) }) end
+				if _ti2 then NeverLose.PlayAnimate(_ti2, TabTween, { ImageColor3 = Color3.fromRGB(252, 252, 252), Position = UDim2.new(0, _ti2:GetAttribute('BX') or 14, 0.5, 0) }) end
 
 				NeverLose.PlayAnimate(TabContentLabel , TabTween , {
 					TextTransparency = 0.5,
