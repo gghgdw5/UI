@@ -5835,9 +5835,9 @@ function NeverLose:CreateWindow(Config)
 			img.Image = Config.Icon;
 			img.Name = "WraithTabImg";
 			img.ScaleType = Enum.ScaleType.Fit;
-			img.Size = (Config.Name == "defense") and UDim2.new(0, 28, 0, 28) or (Config.Name == "target") and UDim2.new(0, 20, 0, 20) or UDim2.new(0, 16, 0, 16);
+			local tabName = string.lower(tostring(Config.Name)); img.Size = (tabName == "defense") and UDim2.new(0, 28, 0, 28) or (tabName == "target") and UDim2.new(0, 20, 0, 20) or UDim2.new(0, 16, 0, 16);
 			img.AnchorPoint = Vector2.new(0, 0.5);
-			img.Position = (Config.Name == "defense") and UDim2.new(0, 0, 0.5, 0) or (Config.Name == "target") and UDim2.new(0, 4, 0.5, 0) or UDim2.new(0, 5, 0.5, 0);
+			img.Position = (tabName == "defense") and UDim2.new(0, 0, 0.5, 0) or (tabName == "target") and UDim2.new(0, 4, 0.5, 0) or UDim2.new(0, 5, 0.5, 0);
 			img:SetAttribute('BX', img.Position.X.Offset);
 			img.ZIndex = 9;
 			img.Parent = TabButton;
