@@ -133,7 +133,8 @@ end;
 --  4. Таб "Rage" — аим и резольвер
 --========================================================================================
 
-local RageTab = Window:AddTab({ Name = 'rage', Icon = 'crosshair' });
+-- маркеры табов рисуются как круги (параметр Icon игнорируется)
+local RageTab = Window:AddTab({ Name = 'rage' });
 local RageLeft = RageTab:AddSection({ Name = 'aimbot', Position = 'left' });
 local RageRight = RageTab:AddSection({ Name = 'resolver', Position = 'right' });
 
@@ -280,7 +281,7 @@ RageRight:AddButton({
 --  5. Таб "Anti-Aim"
 --========================================================================================
 
-local AATab = Window:AddTab({ Name = 'anti-aim', Icon = 'shield' });
+local AATab = Window:AddTab({ Name = 'anti-aim' });
 local AALeft = AATab:AddSection({ Name = 'angles', Position = 'left' });
 local AARight = AATab:AddSection({ Name = 'fake lag & jitter', Position = 'right' });
 
@@ -406,7 +407,7 @@ AARight:AddLabel('freestand'):AddKeybind({
 --  6. Таб "Visuals" — чамсы и звук
 --========================================================================================
 
-local VisTab = Window:AddTab({ Name = 'visuals', Icon = 'eye' });
+local VisTab = Window:AddTab({ Name = 'visuals' });
 local VisLeft = VisTab:AddSection({ Name = 'chams', Position = 'left' });
 local VisRight = VisTab:AddSection({ Name = 'audio', Position = 'right' });
 
@@ -525,7 +526,7 @@ VisRight:AddImage({ Size = UDim2.new(1, 0, 0, 45) });
 --  7. Таб "Misc" — клантег и система
 --========================================================================================
 
-local MiscTab = Window:AddTab({ Name = 'misc', Icon = 'flame' });
+local MiscTab = Window:AddTab({ Name = 'misc' });
 local MiscLeft = MiscTab:AddSection({ Name = 'identity', Position = 'left' });
 local MiscRight = MiscTab:AddSection({ Name = 'system', Position = 'right' });
 
@@ -596,7 +597,7 @@ IndBA:SetRender(false);
 
 local Logger = Phobia:CreateLogger();
 
-Window:AddTab({ Name = 'keybinds', Icon = 'lock' }):AddSection({ Name = 'binds', Position = 'left' })
+Window:AddTab({ Name = 'keybinds' }):AddSection({ Name = 'binds', Position = 'left' })
 	:AddLabel('double tap'):AddKeybind({
 		Flag = 'Binds.DoubleTap',
 		Default = 'E',

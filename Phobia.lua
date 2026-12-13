@@ -448,10 +448,16 @@ do
 
 	local Icons = Phobia.Icons;
 
-	Icons['phobia'] = { w = 2.4, s = { -- the "P" logo mark
-		{ p = { {8, 19.6}, {8, 4.4}, {12.4, 4.4} } },
-		{ a = {12.4, 9.7, 5.3, 270, 450} },
-		{ p = { {12.4, 15}, {8, 15} } }
+	Icons['phobia'] = { w = 2.2, s = { -- the "P" logo mark inside a rounded frame
+		{ p = { {9, 18.2}, {9, 6.2}, {13, 6.2} } },
+		{ a = {13, 10.9, 4.7, 270, 450} },
+		{ p = { {13, 15.6}, {9, 15.6} } }
+	}, f = {
+		{ o = {3.2, 3.2, 17.6, 17.6, 4.6, 1.8} }
+	} };
+
+	Icons['circle'] = { w = 2, s = { -- plain ring (tab markers)
+		{ a = {12, 12, 7.2, 0, 360} }
 	} };
 
 	Icons['gear'] = { w = 2, s = {
@@ -797,7 +803,7 @@ end;
 
 -- Heavier stroke variant for "<name>-bold" icon requests
 function Phobia.Icons.BoldVariant(Spec)
-	local Copy = { w = (Spec.w or 2) * 1.3 , s = {} , f = Spec.f };
+	local Copy = { w = (Spec.w or 2) * 1.3 , s = {} , f = {} };
 
 	for i , Stroke in ipairs(Spec.s or {}) do
 		local Clone = {};
@@ -808,6 +814,26 @@ function Phobia.Icons.BoldVariant(Spec)
 
 		Clone.w = (Stroke.w or Spec.w or 2) * 1.3;
 		Copy.s[i] = Clone;
+	end;
+
+	for i , Fill in ipairs(Spec.f or {}) do
+		local Clone = {};
+
+		for Key , Value in pairs(Fill) do
+			if Key == 'o' then
+				local O = {};
+
+				for j , v in ipairs(Value) do
+					O[j] = (j == 6) and (v * 1.3) or v;    -- thickness scales, geometry stays
+				end;
+
+				Clone[Key] = O;
+			else
+				Clone[Key] = Value;
+			end;
+		end;
+
+		Copy.f[i] = Clone;
 	end;
 
 	return Copy;
@@ -906,6 +932,9 @@ local function IconOps(Spec)
 			Ops[#Ops + 1] = { t = 'd' , x = Fill.d[1] , y = Fill.d[2] , r = Fill.d[3] };
 		elseif Fill.r then
 			Ops[#Ops + 1] = { t = 'r' , x = Fill.r[1] , y = Fill.r[2] , w = Fill.r[3] , h = Fill.r[4] , rad = Fill.r[5] or 0 };
+		elseif Fill.o then
+			-- outlined rounded rect (UIStroke): { x , y , w , h , cornerRadius , thickness }
+			Ops[#Ops + 1] = { t = 'o' , x = Fill.o[1] , y = Fill.o[2] , w = Fill.o[3] , h = Fill.o[4] , rad = Fill.o[5] or 0 , wt = Fill.o[6] or 1 };
 		end;
 	end;
 
@@ -1000,6 +1029,7 @@ function Phobia:ApplyIcon(Target , Name , Opts)
 		Holder.ZIndex = BaseZ;
 
 		local Frames = {};
+		local Strokes = {};
 		local K = Size / GRID;
 		local Ops = IconOps(Spec);
 
@@ -1042,6 +1072,31 @@ function Phobia:ApplyIcon(Target , Name , Opts)
 			Frames[#Frames + 1] = Frame;
 		end;
 
+		local function MakeOutline(X , Y , W , H , Rad , Thickness)
+			local Frame = Instance.new('Frame');
+			Frame.Name = 'o';
+			Frame.Position = UDim2.fromOffset(X , Y);
+			Frame.Size = UDim2.fromOffset(math.max(W , 1) , math.max(H , 1));
+			Frame.BackgroundTransparency = 1;
+			Frame.BorderSizePixel = 0;
+			Frame.ZIndex = BaseZ + 1;
+			Frame.Parent = Holder;
+
+			local Corner = Instance.new('UICorner');
+			Corner.CornerRadius = UDim.new(0 , math.max((Rad or 0) * K , 1));
+			Corner.Parent = Frame;
+
+			local Stroke = Instance.new('UIStroke');
+			Stroke.Color = Color;
+			Stroke.Thickness = math.max(Thickness * K , 1);
+			Stroke.Transparency = Transparency;
+			Stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border;
+			Stroke.Parent = Frame;
+
+			Strokes[#Strokes + 1] = Stroke;
+			Frames[#Frames + 1] = Frame;
+		end;
+
 		local function MakeRect(X , Y , W , H , Rad)
 			local Frame = Instance.new('Frame');
 			Frame.Name = 'r';
@@ -1081,10 +1136,12 @@ function Phobia:ApplyIcon(Target , Name , Opts)
 				MakeDot(Op.x * K , Op.y * K , Op.r * 2 * K);
 			elseif Op.t == 'r' then
 				MakeRect(Op.x * K , Op.y * K , Op.w * K , Op.h * K , Op.rad);
+			elseif Op.t == 'o' then
+				MakeOutline(Op.x * K , Op.y * K , Op.w * K , Op.h * K , Op.rad , Op.wt or 1);
 			end;
 		end;
 
-		return { Holder = Holder , Frames = Frames };
+		return { Holder = Holder , Frames = Frames , Strokes = Strokes };
 	end);
 
 	if not BuildOk then
@@ -1100,6 +1157,7 @@ function Phobia:ApplyIcon(Target , Name , Opts)
 
 	local Holder = BuildResult.Holder;
 	local Frames = BuildResult.Frames;
+	local Strokes = BuildResult.Strokes;
 
 	-- commit: clear the old content only after a successful build
 	if Target:IsA('TextLabel') or Target:IsA('TextButton') then
@@ -1112,11 +1170,16 @@ function Phobia:ApplyIcon(Target , Name , Opts)
 		Name = Name,
 		Root = Holder,
 		Frames = Frames,
+		Strokes = Strokes,
 	};
 
 	function Record.SetColor(_ , C)
 		for _ , Frame in ipairs(Frames) do
 			Frame.BackgroundColor3 = C;
+		end;
+
+		for _ , Stroke in ipairs(Strokes) do
+			Stroke.Color = C;
 		end;
 	end;
 
@@ -1125,6 +1188,10 @@ function Phobia:ApplyIcon(Target , Name , Opts)
 
 		for _ , Frame in ipairs(Frames) do
 			Frame.BackgroundTransparency = T;
+		end;
+
+		for _ , Stroke in ipairs(Strokes) do
+			Stroke.Transparency = T;
 		end;
 	end;
 
@@ -1189,6 +1256,12 @@ function Phobia.Icons.Animate(Target , Info , Property)
 
 			T:Play();
 		end;
+
+		for _ , Stroke in ipairs(Record.Strokes or {}) do
+			local T = TweenService:Create(Stroke , Fallback , { Transparency = TargetT });
+
+			T:Play();
+		end;
 	end;
 
 	if TargetC ~= nil then
@@ -1202,6 +1275,12 @@ function Phobia.Icons.Animate(Target , Info , Property)
 
 		for _ , Frame in ipairs(Record.Frames) do
 			local T = TweenService:Create(Frame , Fallback , { BackgroundColor3 = TargetC });
+
+			T:Play();
+		end;
+
+		for _ , Stroke in ipairs(Record.Strokes or {}) do
+			local T = TweenService:Create(Stroke , Fallback , { Color = TargetC });
 
 			T:Play();
 		end;
@@ -2653,7 +2732,7 @@ function Phobia:CreateColorPicker(HandleFrame: Frame)
 
 	function ColorPickerLib:SetValue(Color)
 		if typeof(Color) == 'string' then
-			Color = Color3.fromHex(Color);
+			Color = Color3.fromHex(string.gsub(Color , '#' , ''));
 		end;
 
 		local H , S , V = Color:ToHSV();
@@ -5456,7 +5535,7 @@ function Phobia:CreateWindow(Config)
 	WindowName.Size = UDim2.new(0, 260, 0, 30)
 	WindowName.ZIndex = 7
 	WindowName.Font = Enum.Font.Gotham
-	WindowName.Text = string.upper(tostring(Window.Name or "PHOBIA"))  Window.NameLabel = WindowName;
+	WindowName.Text = tostring(Window.Name or "Phobia")  Window.NameLabel = WindowName;
     local HeadSep = Instance.new("Frame")
     HeadSep.Name = Phobia.RandomString();
     HeadSep.Parent = HeadFrame
@@ -6041,13 +6120,8 @@ function Phobia:CreateWindow(Config)
 		TabIcon.TextColor3 = Phobia.AccentColor
 		TabIcon.TextSize = 16.000
 		TabIcon.TextWrapped = true
-		if type(Config.Icon) == "string" and Phobia.Icons[Config.Icon] then
-			-- built-in drawn icon (no asset ids)
-			Phobia:ApplyIcon(TabIcon , Config.Icon , { Size = 16 , Color = Phobia.AccentColor });
-		else
-			TabIcon.Font = Enum.Font.GothamMedium;
-			TabIcon.Text = string.upper(string.sub(tostring(Config.Name or "?"), 1, 1));
-		end;
+		-- tab markers are plain circles (no per-tab glyphs)
+		Phobia:ApplyIcon(TabIcon , 'circle' , { Size = 14 , Color = Phobia.AccentColor });
 
 		TabContentLabel.Name = Phobia.RandomString();
 		TabContentLabel.Parent = TabButton
