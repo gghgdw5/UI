@@ -375,21 +375,7 @@ local listfiles = FS.ListFiles;
 local delfile = FS.DelFile;
 
 --// Basic info --------------------------------------------------------------------------
-Phobia.UserProfile = (function()
-	if not LocalPlayer then
-		return nil;
-	end;
-
-	local __ok , __thumb = pcall(function()
-		return Players:GetUserThumbnailAsync(LocalPlayer.UserId , Enum.ThumbnailType.HeadShot , Enum.ThumbnailSize.Size150x150);
-	end);
-
-	if __ok and type(__thumb) == 'string' then
-		return __thumb;
-	end;
-
-	return nil;
-end)();
+-- No remote content: avatars are drawn with the built-in vector icon set.
 
 Phobia.RandomString = LPH_NO_VIRTUALIZE(function()
 	return string.rep(string.char(math.random(97,122)),math.random(1,4))..string.rep(string.char(math.random(97,122)),math.random(1,4))..string.rep(string.char(math.random(97,122)),math.random(1,4))..string.rep(string.char(math.random(97,122)),math.random(1,4))..string.rep(string.char(math.random(97,122)),math.random(1,4))..string.rep(string.char(math.random(97,122)),math.random(1,4))..string.rep(string.char(math.random(97,122)),math.random(1,4))..string.rep(string.char(math.random(97,122)),math.random(1,4))..string.rep(string.char(math.random(97,122)),math.random(1,4))..string.rep(string.char(math.random(97,122)),math.random(1,4))..string.rep(string.char(math.random(97,122)),math.random(1,4));
@@ -4656,9 +4642,15 @@ function Phobia:RegisiterItem(Frame: Frame , Signel)
 		Image.Position = UDim2.new(0, 0, 0, 0)
 		Image.Size = UDim2.new(1, 0, 1, 0)
 		Image.ZIndex = LayerIndex + 9
-		Image.Image = Config.Image or ""
-		Image.ScaleType = Config.ScaleType or Enum.ScaleType.Fit
-		Image.ImageTransparency = Config.Transparency or 0
+		-- Drawn-first: if Config.Image names a built-in icon, render it as a vector;
+		-- a raw asset string is only used when the caller passes their own content.
+		if type(Config.Image) == 'string' and Phobia.Icons[Config.Image] then
+			Phobia:ApplyIcon(Image , Config.Image , { Size = Config.IconSize or 48 , Color = Config.Color or Phobia.AccentColor , Transparency = Config.Transparency or 0 });
+		else
+			Image.Image = Config.Image or "";
+			Image.ScaleType = Config.ScaleType or Enum.ScaleType.Fit
+			Image.ImageTransparency = Config.Transparency or 0
+		end;
 		LineFrame.Name = Phobia.RandomString();
 		LineFrame.Parent = BasedFrame
 		LineFrame.AnchorPoint = Vector2.new(0.5, 1)
@@ -5019,7 +5011,7 @@ function Phobia:RegisiterItem(Frame: Frame , Signel)
 		local UserLabel = Instance.new("TextLabel")
 		local LineFrame = Instance.new("Frame")
 		local UICorner = Instance.new("UICorner")
-		local LogoImage = Instance.new("ImageLabel")
+		local LogoImage = Instance.new("Frame")
 		local UICorner_2 = Instance.new("UICorner")
 		local UserStatusLabel = Instance.new("TextLabel")
 
@@ -5071,13 +5063,8 @@ function Phobia:RegisiterItem(Frame: Frame , Signel)
 		LogoImage.Position = UDim2.new(0, 10, 0, 5)
 		LogoImage.Size = UDim2.new(0, 45, 0, 45)
 		LogoImage.ZIndex = LayerIndex + 9
-		LogoImage.ScaleType = Enum.ScaleType.Fit;
-		if type(Profile) == 'string' and string.find(Profile , 'rbxasset' , 1 , true) then
-			LogoImage.Image = Profile;
-		else
-			LogoImage.Image = '';
-			Phobia:ApplyIcon(LogoImage , 'user' , { Size = 26 , Color = Color3.fromRGB(223, 223, 223) , Transparency = 0 });
-		end;
+		-- avatar is always drawn (built-in vector icon set)
+		Phobia:ApplyIcon(LogoImage , 'user' , { Size = 26 , Color = Color3.fromRGB(223, 223, 223) , Transparency = 0 });
 
 		UICorner_2.CornerRadius = UDim.new(1, 0)
 		UICorner_2.Parent = LogoImage
@@ -5144,14 +5131,8 @@ function Phobia:RegisiterItem(Frame: Frame , Signel)
 		end;
 
 		function UserFrameItem:SetProfile(Profile)
-			Phobia.Icons.Clear(LogoImage);
-			LogoImage.ScaleType = Enum.ScaleType.Fit;
-			if type(Profile) == 'string' and string.find(Profile , 'rbxasset' , 1 , true) then
-				LogoImage.Image = Profile;
-			else
-				LogoImage.Image = '';
-				Phobia:ApplyIcon(LogoImage , 'user' , { Size = 26 , Color = Color3.fromRGB(223, 223, 223) , Transparency = 0 });
-			end;
+			-- Profile is kept for API compatibility; the avatar is always drawn
+			Phobia:ApplyIcon(LogoImage , 'user' , { Size = 26 , Color = Color3.fromRGB(223, 223, 223) , Transparency = 0 });
 		end;
 
 		function UserFrameItem:SetExpires(Exp)
@@ -5199,7 +5180,7 @@ function Phobia:CreateWindow(Config)
 	local UICorner = Instance.new("UICorner")
 	local LeftMenuFrame = Instance.new("Frame")
 	local HeadFrame = Instance.new("Frame")
-	local LogoImage = Instance.new("ImageLabel")
+	local LogoImage = Instance.new("Frame")
 	local UICorner_2 = Instance.new("UICorner")
 	local WindowName = Instance.new("TextLabel")
 	local WindowContent = Instance.new("TextLabel")
@@ -5207,7 +5188,7 @@ function Phobia:CreateWindow(Config)
 	local LeftScrollingFrame = Instance.new("ScrollingFrame")
 	local UIListLayout = Instance.new("UIListLayout")
 	local BottomFrame = Instance.new("Frame")
-	local AccountProfile = Instance.new("ImageLabel")
+	local AccountProfile = Instance.new("Frame")
 	local UICorner_3 = Instance.new("UICorner")
 	local AccountName = Instance.new("TextLabel")
 	local ExpireLabel = Instance.new("TextLabel")
@@ -5513,14 +5494,8 @@ function Phobia:CreateWindow(Config)
 	LogoImage.Size = UDim2.new(0, 35, 0, 35)
 	LogoImage.AnchorPoint = Vector2.new(0.5, 0.5); LogoImage.Position = UDim2.new(0, 32, 0.5, 0); LogoImage.Size = UDim2.new(0, 56, 0, 56)
 	LogoImage.ZIndex = 7
-	LogoImage.ScaleType = Enum.ScaleType.Fit;
-	LogoImage.ImageColor3 = Phobia.IconColor
-	if type(Window.Logo) == 'string' and string.find(Window.Logo , 'rbxasset' , 1 , true) then
-		LogoImage.Image = Window.Logo;
-	else
-		LogoImage.Image = '';
-		Phobia:ApplyIcon(LogoImage , (type(Window.Logo) == 'string' and Window.Logo) or 'phobia' , { Size = 36 , Color = Phobia.AccentColor , Transparency = 0 });
-	end;
+	-- the logo is always drawn by the library (framed "P" by default); no image assets
+	Phobia:ApplyIcon(LogoImage , (type(Window.Logo) == 'string' and Window.Logo) or 'phobia' , { Size = 36 , Color = Phobia.AccentColor , Transparency = 0 });
 
 	UICorner_2.CornerRadius = UDim.new(0, 7)
 	UICorner_2.Parent = LogoImage
@@ -5629,12 +5604,7 @@ function Phobia:CreateWindow(Config)
 	AccountProfile.Position = UDim2.new(0, 10, 0.5, 0)
 	AccountProfile.Size = UDim2.new(0, 35, 0, 35)
 	AccountProfile.ZIndex = 7
-	if type(Phobia.UserProfile) == 'string' then
-		AccountProfile.Image = Phobia.UserProfile;
-	else
-		AccountProfile.Image = "";
-		Phobia:ApplyIcon(AccountProfile , 'user' , { Size = 22 , Color = Color3.fromRGB(190, 190, 200) , Transparency = 0.25 });
-	end;
+	Phobia:ApplyIcon(AccountProfile , 'user' , { Size = 22 , Color = Color3.fromRGB(190, 190, 200) , Transparency = 0.25 });
 
 	UICorner_3.CornerRadius = UDim.new(1, 0)
 	UICorner_3.Parent = AccountProfile
@@ -7242,13 +7212,13 @@ function Phobia:CreateWindow(Config)
 
 	function Window:SetAccount(Config)
 		Config = Phobia:ProcessParams(Config , {
-			Profile = Phobia.UserProfile,
+			Profile = nil,
 			Username = LocalPlayer.DisplayName,
 			Expires = "Never",
 		});
 
 		AccountName.Text = Config.Username;
-		AccountProfile.Image = Config.Profile;
+		Phobia:ApplyIcon(AccountProfile , 'user' , { Size = 22 , Color = Color3.fromRGB(190, 190, 200) , Transparency = 0.25 });
 		ExpireLabel.Text = Config.Expires;
 
 		Window.Username = Config.Username or Window.Username;
@@ -7544,7 +7514,7 @@ function Phobia:CreateNotification()
 		local NotifyFrame = Instance.new("Frame")
 		local UICorner = Instance.new("UICorner")
 		local UIStroke = Instance.new("UIStroke")
-		local LogoImage = Instance.new("ImageLabel")
+		local LogoImage = Instance.new("Frame")
 		local UICorner_2 = Instance.new("UICorner")
 		local NotifyName = Instance.new("TextLabel")
 		local NotifyContent = Instance.new("TextLabel");
@@ -7587,13 +7557,7 @@ function Phobia:CreateNotification()
 		LogoImage.Position = UDim2.new(0, 10, 0.5, 0)
 		LogoImage.Size = UDim2.new(0, 30, 0, 30)
 		LogoImage.ZIndex = 131
-		LogoImage.ImageColor3 = Phobia.IconColor;
-		if type(Config.Logo) == 'string' and string.find(Config.Logo , 'rbxasset' , 1 , true) then
-			LogoImage.Image = Config.Logo;
-		else
-			LogoImage.Image = '';
-			Phobia:ApplyIcon(LogoImage , (type(Config.Logo) == 'string' and Config.Logo) or 'phobia' , { Size = 22 , Color = Phobia.AccentColor , Transparency = 0 });
-		end;
+		Phobia:ApplyIcon(LogoImage , (type(Config.Logo) == 'string' and Config.Logo) or 'phobia' , { Size = 22 , Color = Phobia.AccentColor , Transparency = 0 });
 
 		UICorner_2.CornerRadius = UDim.new(0, 7)
 		UICorner_2.Parent = LogoImage
