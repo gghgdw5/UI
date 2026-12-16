@@ -210,6 +210,49 @@ local function safeTextWidth(text, size)
 	return math.ceil(#tostring(text) * size * 0.62 + 8)
 end
 
+local function safeDate(fmt)
+	local ok, res = pcall(function()
+		return os.date(fmt)
+	end)
+	if ok and type(res) == "string" and #res > 0 then
+		return res
+	end
+	local epoch
+	local ok2, value = pcall(function()
+		return os.time()
+	end)
+	if ok2 and type(value) == "number" and value > 0 then
+		epoch = value
+	else
+		ok2, value = pcall(function()
+			return math.floor(tick())
+		end)
+		if ok2 and type(value) == "number" and value > 0 then
+			epoch = value
+		end
+	end
+	local clock = string.find(fmt, "%%I") ~= nil
+	if not epoch then
+		if clock then
+			return "12:00 AM"
+		end
+		return "01.01 00:00"
+	end
+	local rest = epoch % 86400
+	local hh24 = math.floor(rest / 3600)
+	local mm = math.floor(rest / 60) % 60
+	if clock then
+		local hh12 = hh24 % 12
+		if hh12 == 0 then
+			hh12 = 12
+		end
+		return string.format("%02d:%02d %s", hh12, mm, hh24 < 12 and "AM" or "PM")
+	end
+	local day = math.floor(epoch / 86400) % 28 + 1
+	local month = math.floor(epoch / 86400 / 28) % 12 + 1
+	return string.format("%02d.%02d %02d:%02d", day, month, hh24, mm)
+end
+
 local spriteRects = {
 	Hue = { 2, 2, 500, 71 },
 	Triangle = { 2, 76, 240, 240 },
@@ -3110,7 +3153,7 @@ function HUD:_fit()
 end
 
 function HUD:_clock()
-	local time = os.date("%I:%M %p")
+	local time = safeDate("%I:%M %p")
 	if self._time == time then
 		return
 	end
@@ -3750,7 +3793,7 @@ local function profiles(win)
 			item.Desc.TextSize = 14
 			item.Desc.Size = px(64, 20)
 			item.Desc.Position = px(10, 29)
-			local stamp = os.date("%d.%m %H:%M")
+			local stamp = safeDate("%d.%m %H:%M")
 			local author = win.Author
 			item.Index = lower(id .. " " .. stamp .. " " .. author)
 			label(box, "Author:", 151, 29, 58, 20, 12.4, muted)
