@@ -4,17 +4,29 @@ local Phobia = (type(getgenv) == "function" and getgenv().Phobia)
 	or nil
 
 if not Phobia then
+	local SHA_URL = "https://raw.githubusercontent.com/gghgdw5/UI/e51741b2961148568d9bfdd803358e0777778e5c/Phobia.lua"
 	local URL = "https://raw.githubusercontent.com/gghgdw5/UI/arena/22825e17-ui/Phobia.lua"
-	local ok, lib = pcall(function()
-		return loadstring(game:HttpGet(URL))()
-	end)
-	if not (ok and lib) then
-		ok, lib = pcall(function()
-			return loadstring(game:GetService("HttpService"):GetAsync(URL))()
-		end)
-	end
-	if ok and lib then
-		Phobia = lib
+	local sources = { SHA_URL, URL }
+	for _, source in sources do
+		local ok, lib
+		for _, fetch in { "HttpGet", "GetAsync" } do
+			ok, lib = pcall(function()
+				local code
+				if fetch == "HttpGet" then
+					code = game:HttpGet(source)
+				else
+					code = game:GetService("HttpService"):GetAsync(source)
+				end
+				return loadstring(code)()
+			end)
+			if ok and lib then
+				break
+			end
+		end
+		if ok and lib then
+			Phobia = lib
+			break
+		end
 	end
 end
 
