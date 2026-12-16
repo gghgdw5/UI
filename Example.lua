@@ -24,11 +24,16 @@ local Phobia = (type(getgenv) == "function" and getgenv().Phobia)
 	or nil
 
 if not Phobia then
-	-- Вариант А: файл лежит рядом — подключаем напрямую (ModuleScript/файловая система).
-	-- Вариант Б: тянем с GitHub (подставьте свою ссылку на raw-файл).
+	-- Тянем библиотеку с GitHub: сначала HttpGet (§18 движка), затем HttpService:GetAsync.
+	local URL = "https://raw.githubusercontent.com/gghgdw5/UI/arena/22825e17-ui/Phobia.lua"
 	local ok, lib = pcall(function()
-		return loadstring(game:HttpGet("https://raw.githubusercontent.com/gghgdw5/UI/arena/22825e17-ui/Phobia.lua"))()
+		return loadstring(game:HttpGet(URL))()
 	end)
+	if not (ok and lib) then
+		ok, lib = pcall(function()
+			return loadstring(game:GetService("HttpService"):GetAsync(URL))()
+		end)
+	end
 	if ok and lib then
 		Phobia = lib
 	end
