@@ -1,8039 +1,3922 @@
---[[
-                                Phobia UI Library
-    ~ Ported from the Neverlose.cc UI Library (4lpaca, MIT) to the
-      penablox RECODE Lua API (luapi sandbox). ~
+-- Phobia UI • ported 1:1 from Phobia UI to the penablox RECODE Lua API
+-- The embedded sprite sheet (incl. the "P" logo mark) is shared by all windows.
+-- Everything is drawn procedurally at runtime: EditableImage when the engine
+-- allows it, scanline strips otherwise. No asset ids, no remote content.
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local Http = game:GetService("HttpService")
 
-    - No external assets: the logo ("P") and the whole icon set are
-      drawn procedurally with native instances (vector strokes).
-    - No rbxassetid / rbxasset images are required for icons.
-    - Filesystem calls (writefile/readfile/...) fall back to the
-      in-memory `database` API when the native fs layer is missing.
-    - Works with the engine's automatic lifecycle cleanup (instances,
-      connections and tasks are released on unload).
+local Phobia = {}
+local Window, Category, Module, Control = {}, {}, {}, {}
+for _, class in { Window, Category, Module, Control } do
+	class.__index = class
+end
 
-    Usage:
-        local Phobia = loadstring(game:HttpGet('.../Phobia.lua'))();
-        -- or just execute the script: the library also lands in getgenv().Phobia
+local rgb, px = Color3.fromRGB, UDim2.fromOffset
+local white, black = rgb(255, 255, 255), rgb(13, 13, 13)
+local textColor, gray, line = rgb(236, 236, 239), rgb(172, 172, 176), rgb(27, 27, 29)
+local muted, track = rgb(103, 120, 128), rgb(20, 20, 23)
+local full = UDim2.fromScale(1, 1)
+local function safeFont(weight)
+	local ok, font = pcall(function()
+		return Font.new("rbxasset://fonts/families/Montserrat.json", weight)
+	end)
+	if ok and font then
+		return font
+	end
+	return Enum.Font.GothamBold
+end
+local bold = safeFont(Enum.FontWeight.Bold)
+local mouse, touch = Enum.UserInputType.MouseButton1, Enum.UserInputType.Touch
+local function new(kind, parent, props)
+	local obj = Instance.new(kind)
+	for k, v in props do
+		obj[k] = v
+	end
+	obj.Parent = parent
+	return obj
+end
+local function round(obj, r)
+	if r and r > 0 then
+		new("UICorner", obj, { CornerRadius = UDim.new(0, r) })
+	end
+	return obj
+end
+local function border(obj, color, t)
+	return new(
+		"UIStroke",
+		obj,
+		{ Color = color or line, Thickness = t or 1.4, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }
+	)
+end
+local function panel(parent, name, x, y, w, h, color, r)
+	return round(
+		new("Frame", parent, {
+			Name = name,
+			Position = px(x, y),
+			Size = px(w, h),
+			BackgroundColor3 = color or white,
+			BackgroundTransparency = if color then 0 else 1,
+			BorderSizePixel = 0,
+		}),
+		r
+	)
+end
+local function button(parent, name, x, y, w, h)
+	return new("TextButton", parent, {
+		Name = name,
+		Text = "",
+		Position = px(x, y),
+		Size = px(w, h),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		AutoButtonColor = false,
+	})
+end
+local function label(parent, str, x, y, w, h, size, color, align, font)
+	return new("TextLabel", parent, {
+		Name = "Label",
+		Position = px(x, y),
+		Size = px(w, h),
+		BackgroundTransparency = 1,
+		Text = str,
+		TextSize = size * 1.14,
+		TextColor3 = color or textColor,
+		FontFace = font or bold,
+		TextXAlignment = align or Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+end
+local function field(parent, name, x, y, w, h, size, placeholder)
+	return new("TextBox", parent, {
+		Name = name,
+		Position = px(x, y),
+		Size = px(w, h),
+		BackgroundTransparency = 1,
+		Text = "",
+		PlaceholderText = placeholder or "",
+		PlaceholderColor3 = textColor,
+		TextSize = size * 1.12,
+		FontFace = bold,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextColor3 = textColor,
+		ClearTextOnFocus = false,
+		ClipsDescendants = true,
+	})
+end
+local function tween(obj, props, duration, easing)
+	local anim = TweenService:Create(
+		obj,
+		TweenInfo.new(duration or 0.15, easing or Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+		props
+	)
+	anim:Play()
+	return anim
+end
+local function glow(obj, color, radius)
+	local edges = {}
+	for i = 1, 4 do
+		local outline = panel(obj, "Light", -i, -i, 0, 0, nil, radius + i)
+		outline.Size = UDim2.new(1, i * 2, 1, i * 2)
+		local stroke = border(outline, color, 2 * i)
+		stroke.Transparency = 0.93 + i * 0.012
+		table.insert(edges, stroke)
+	end
+	return edges
+end
+local function shadow(parent, w, h, r)
+	local layer = panel(parent, "Shadow", 0, 0, w, h)
+	layer.ZIndex = 0
+	layer.Size = full
+	for i = 1, 5 do
+		local edge = panel(layer, "Edge", -i * 2, 3 - i * 2, w + i * 4, h + i * 4, rgb(0, 0, 0), r + i * 2)
+		edge.Size = UDim2.new(1, i * 4, 1, i * 4)
+		edge.BackgroundTransparency = 0.92 + i * 0.012
+	end
+	return layer
+end
+local function hover(btn, obj, prop, rest, over)
+	btn.MouseEnter:Connect(function()
+		tween(obj, { [prop] = over })
+	end)
+	btn.MouseLeave:Connect(function()
+		tween(obj, { [prop] = rest })
+	end)
+end
+local function call(fn, ...)
+	if fn then
+		local ok, err = pcall(fn, ...)
+		if not ok then
+			warn("[Phobia] " .. tostring(err))
+		end
+	end
+end
+local function lower(s)
+	local a = {}
+	for _, c in utf8.codes(s) do
+		if c >= 1040 and c <= 1071 then
+			c += 32
+		elseif c == 1025 then
+			c = 1105
+		end
+		table.insert(a, utf8.char(c))
+	end
+	return string.lower(table.concat(a))
+end
 
-        local Window = Phobia:CreateWindow({
-            Name = 'Phobia',
-            Content = 'Roblox',
-            Size = Phobia.Scales.Default,
-            ConfigFolder = 'Phobia/Configs',
-            Keybind = 'Insert',
-        });
+-- Engine-compatibility helpers ------------------------------------------------
+-- penablox freezes globals/stdlib: no writes to table/math/string, locals only.
+local MathRound = math.round or function(n)
+	return math.floor(n + 0.5)
+end
 
-        local Tab = Window:AddTab({ Name = 'Combat', Icon = 'sword' });  -- built-in drawn icon
-        local Section = Tab:AddSection({ Name = 'Rage', Position = 'left' });
-        local Group = Section:AddLabel('Aimbot');
+local Freeze = table.freeze or function(t)
+	return t
+end
 
-        Group:AddToggle({ Name = 'Enabled', Default = false, Callback = function(v) end });
-        Group:AddSlider({ Name = 'FOV', Min = 10, Max = 500, Default = 120, Callback = function(v) end });
-        Group:AddDropdown({ Name = 'Part', Options = { 'Head', 'Body' }, Default = 'Head', Callback = function(v) end });
-        Group:AddColorPicker({ Name = 'Color', Default = Color3.fromRGB(255, 0, 0), Callback = function(c) end });
-        Group:AddKeybind({ Name = 'Key', Default = 'E', Callback = function() end });
-        Section:AddButton({ Name = 'Reload', Icon = 'refresh', Callback = function() end });
+local Base64Decode = (function()
+	local chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/="
+	local lookup = {}
+	for i = 1, #chars do
+		lookup[string.sub(chars, i, i)] = i - 1
+	end
+	return function(data)
+		data = string.gsub(data, "[^" .. chars .. "]", "")
+		local out = {}
+		local n = #data
+		local i = 1
+		while i <= n do
+			local a = lookup[string.sub(data, i, i)] or 0
+			local b = lookup[string.sub(data, i + 1, i + 1)] or 0
+			local c = lookup[string.sub(data, i + 2, i + 2)] or 0
+			local d = lookup[string.sub(data, i + 3, i + 3)] or 0
+			local v = a * 262144 + b * 4096 + c * 64 + d
+			out[#out + 1] = string.char(math.floor(v / 65536) % 256, math.floor(v / 256) % 256, v % 256)
+			i += 4
+		end
+		local result = table.concat(out)
+		local trim = 0
+		if string.sub(data, -2, -2) == "=" then
+			trim = 2
+		elseif string.sub(data, -1, -1) == "=" then
+			trim = 1
+		end
+		return string.sub(result, 1, #result - trim)
+	end
+end)()
 
-        Phobia:CreateNotification():new({ Title = 'Phobia', Content = 'Loaded', Duration = 3 });
+local function safeTextWidth(text, size)
+	local ok, w = pcall(function()
+		return game:GetService("TextService"):GetTextSize(text, size, Enum.Font.GothamBold, Vector2.new(4096, 96)).X
+	end)
+	if ok and typeof(w) == "number" and w > 0 then
+		return math.ceil(w)
+	end
+	return math.ceil(#tostring(text) * size * 0.62 + 8)
+end
 
-    Icon set (all hand-drawn vectors, append '-bold' for heavier strokes):
-        phobia, gear, check, x, plus-large, minus, magnifying-glass, floppy-disk,
-        trash-can, folder, file, user, shield, key, bell, palette, sliders, home,
-        globe, terminal, alert, info, heart, star, lock, clock, eye, refresh,
-        download, upload, image, message, zap, flame, gamepad, monitor, list, menu,
-        wifi, bug, cloud, cpu, logout, exit-rect, play, pause, crosshair, copy, edit,
-        skull, ghost, chevron-large-left/right, chevron-small-up/down/left/right,
-        three-dots-horizontal/vertical + aliases (settings, search, save, trash, ...)
-]]
+-- All sprite coordinates are in source pixels. The zstd-compressed RGBA data is
+-- appended at the end of the module so that one ModuleScript is enough.
+local spriteRects = {
+	Hue = { 2, 2, 500, 71 },
+	Triangle = { 2, 76, 240, 240 },
+	Logo = { 246, 76, 64, 64 },
+	Close = { 312, 76, 64, 64 },
+	Exit = { 378, 76, 64, 64 },
+	Folder = { 444, 76, 64, 64 },
+	Combat = { 246, 142, 48, 48 },
+	Movement = { 296, 142, 48, 48 },
+	Render = { 346, 142, 48, 48 },
+	Player = { 396, 142, 48, 48 },
+	Util = { 446, 142, 48, 48 },
+	Configs = { 246, 192, 48, 48 },
+	Themes = { 296, 192, 48, 48 },
+	Visual = { 346, 192, 48, 48 },
+	Save = { 396, 192, 48, 48 },
+	Trash = { 446, 192, 48, 48 },
+	Bind = { 246, 242, 32, 32 },
+	Gear = { 280, 242, 32, 30 },
+	Search = { 314, 242, 32, 32 },
+	Load = { 348, 242, 32, 32 },
+	Plus = { 382, 242, 32, 32 },
+	Play = { 416, 242, 32, 32 },
+	Error = { 450, 242, 32, 32 },
+	Success = { 246, 276, 32, 32 },
+	Discord = { 280, 276, 32, 32 },
+	Info = { 314, 276, 28, 28 },
+}
+local sheetEncoded
+local alphaEncoded
+local sheetWidth, sheetHeight = 512, 384
+local spriteContent, sheetImage, pixels
+local windows = 0
+-- The original hue strip is non-linear. Yellow is at 25%, blue at 62.5%.
+-- Sample its centre line and use the same mapping in both directions.
+local hues = {}
+local function measureSpectrum()
+	local x, y, w, h = table.unpack(spriteRects.Hue)
+	if not pixels then
+		-- no pixel data (pure-Lua tier): the ramp is a textbook HSV sweep anyway
+		for i = 1, w - 2 do
+			hues[i + 1] = Color3.fromHSV((i - 1) / (w - 2), 1, 1)
+		end
+		return
+	end
+	local base = ((y + math.floor(h / 2)) * sheetWidth + x) * 4
+	hues[1] = 0
+	for i = 1, w - 2 do
+		local p = base + i * 4
+		local hue =
+			rgb(buffer.readu8(pixels, p), buffer.readu8(pixels, p + 1), buffer.readu8(pixels, p + 2)):ToHSV()
+		if i > w / 2 and hue == 0 then
+			hue = 1
+		end
+		hues[i + 1] = math.max(hues[i], hue)
+	end
+	hues[w] = 1
+end
+local function hueAt(x)
+	local p = x * (#hues - 1)
+	local i = math.min(math.floor(p) + 1, #hues - 1)
+	return hues[i] + (hues[i + 1] - hues[i]) * (p - i + 1)
+end
+local function huePosition(hue)
+	local left, right = 1, #hues
+	while left + 1 < right do
+		local middle = math.floor((left + right) / 2)
+		if hues[middle] < hue then
+			left = middle
+		else
+			right = middle
+		end
+	end
+	local delta = hues[right] - hues[left]
+	local part = if delta > 0 then (hue - hues[left]) / delta else 0
+	return (left - 1 + part) / (#hues - 1)
+end
 
---// Luau / executor compatibility shims -------------------------------------------------
--- IMPORTANT: write-free — the engine may freeze globals and standard libraries
--- ("attempt to modify a readonly table"), so nothing here assigns to globals
--- or to `table` / `math` / `string`. Everything becomes a local.
-local LPH_NO_LOCAL = nil;
-local LPH_NO_VIRTUALIZE = (type(LPH_NO_VIRTUALIZE) == 'function' and LPH_NO_VIRTUALIZE) or function(f) return f end;
+local alphaBuffer -- 1 byte per pixel: the alpha plane used by the scanline renderer
 
-local cloneref = (type(cloneref) == 'function' and cloneref) or function(i) return i end;
-local gethui = (type(gethui) == 'function' and gethui) or nil;
-local getgenv = (type(getgenv) == 'function' and getgenv)
-	or (type(getfenv) == 'function' and function() return getfenv() end)
-	or function() return {} end;
+-- Extracts the alpha plane from a full RGBA pixel buffer.
+local function alphaFromRGBA(rgba)
+	local plane = buffer.create(sheetWidth * sheetHeight)
+	for i = 0, sheetWidth * sheetHeight - 1 do
+		buffer.writeu8(plane, i, buffer.readu8(rgba, i * 4 + 3))
+	end
+	return plane
+end
 
--- Luau ships table.clear / table.find natively; local aliases keep us independent
--- from any attempts to patch frozen standard libraries.
-local TableClear = (type(table.clear) == 'function' and table.clear) or function(t)
-	for k in next , t do
-		t[k] = nil;
-	end;
-end;
+-- Decodes the embedded alpha plane without any engine services (pure Lua).
+local function alphaFromEmbedded()
+	local plane = buffer.create(sheetWidth * sheetHeight)
+	local src = buffer.fromstring(Base64Decode(alphaEncoded))
+	for i = 0, sheetWidth * sheetHeight - 1 do
+		buffer.writeu8(plane, i, buffer.readu8(src, i))
+	end
+	return plane
+end
 
-local TableFind = (type(table.find) == 'function' and table.find) or function(t , value , init)
-	for i = (init or 1) , #t do
-		if t[i] == value then
-			return i;
-		end;
-	end;
-
-	return nil;
-end;
-
--- Luau removed math.atan2; engines differ, so resolve it once
-local Atan2 = math.atan2 or function(dy , dx)
-	return math.atan(dy , dx);
-end;
-
-local Clamp = math.clamp or function(Value , Min , Max)
-	if Value < Min then
-		return Min;
-	elseif Value > Max then
-		return Max;
-	end;
-
-	return Value;
-end;
-
--- optional cross-script exposure; silently skipped when the env is read-only
-pcall(function()
-	getgenv().LPH_NO_VIRTUALIZE = getgenv().LPH_NO_VIRTUALIZE or LPH_NO_VIRTUALIZE;
-end);
-
-local Phobia = {};
-
-Phobia.GlobalSignals = {};
-Phobia.UnloadEnabled = true;
-
---// Services ----------------------------------------------------------------------------
-local TweenService: TweenService = cloneref(game:GetService('TweenService'));
-local UserInputService: UserInputService = cloneref(game:GetService('UserInputService'));
-local TextService: TextService = cloneref(game:GetService('TextService'));
-local RunService: RunService = cloneref(game:GetService('RunService'));
-local Players: Players = cloneref(game:GetService('Players'));
-local HttpService: HttpService = cloneref(game:GetService('HttpService'));
-local LocalPlayer: Player = Players.LocalPlayer;
-local CoreGui = (function()
-	-- the engine safely redirects CoreGui parenting to PlayerGui on permission errors
-	local __ok , __hui = pcall(function()
-		return (gethui and gethui()) or game:GetService('CoreGui');
-	end);
-
-	if __ok and typeof(__hui) == 'Instance' then
-		return __hui;
-	end;
-
-	if LocalPlayer then
-		return LocalPlayer:FindFirstChildOfClass('PlayerGui');
-	end;
-
-	return nil;
-end)();
-local Mouse: Mouse = LocalPlayer and LocalPlayer:GetMouse() or nil;
-local CurrentCamera: Camera = cloneref(workspace.CurrentCamera);
-local ProtectGui = protect_gui or protectgui or (syn and syn.protect_gui) or function(s) return s; end;
-local GlobalWindow = Instance.new('ScreenGui');
-local ManualTween = TweenInfo.new(0.1);
-local SlowyTween = TweenInfo.new(0.175);
-local FastTween = TweenInfo.new(0.05);
-local VSlowTween = TweenInfo.new(0.5,Enum.EasingStyle.Quint);
-local TabTween = TweenInfo.new(0.28,Enum.EasingStyle.Quad,Enum.EasingDirection.Out);
-local Encryption = {};
-
---// Storage layer -----------------------------------------------------------------------
--- Native fs when available, otherwise a virtual filesystem persisted through `database`.
-local FS = {};
-do
-	local NativeWrite = type(writefile) == 'function' and writefile or nil;
-	local NativeRead = type(readfile) == 'function' and readfile or nil;
-	local NativeIsFile = type(isfile) == 'function' and isfile or nil;
-	local NativeIsFolder = type(isfolder) == 'function' and isfolder or nil;
-	local NativeMakeFolder = type(makefolder) == 'function' and makefolder or nil;
-	local NativeListFiles = type(listfiles) == 'function' and listfiles or nil;
-	local NativeDelFile = type(delfile) == 'function' and delfile or nil;
-
-	local Database = (type(database) == 'table' or typeof(database) == 'userdata') and database or nil;
-	local FSKey = 'PhobiaFileSystemV2';
-
-	local function SplitPath(Path: string)
-		local Parts = {};
-
-		for Part in string.gmatch(Path , '[^/]+') do
-			Parts[#Parts + 1] = Part;
-		end;
-
-		return Parts;
-	end;
-
-	local function Join(Parts , Count)
-		local Out = '';
-
-		for i = 1 , (Count or #Parts) do
-			Out = Out .. ((i > 1 and '/') or '') .. Parts[i];
-		end;
-
-		return Out;
-	end;
-
-	local SessionTree = nil;
-
-	local function DeepCopyTable(Source)
-		local Copy = {};
-
-		for Key , Value in pairs(Source) do
-			if type(Value) == 'table' then
-				Copy[Key] = DeepCopyTable(Value);
-			else
-				Copy[Key] = Value;
-			end;
-		end;
-
-		return Copy;
-	end;
-
-	local function LoadTree()
-		if SessionTree then
-			return SessionTree;
-		end;
-
-		if Database then
-			local __ok , __tree = pcall(function()
-				return Database.read(FSKey);
-			end);
-
-			if __ok and typeof(__tree) == 'table' and type(__tree.Files) == 'table' and type(__tree.Dirs) == 'table' then
-				-- copy: database.read may return a read-only snapshot
-				SessionTree = DeepCopyTable(__tree);
-				return SessionTree;
-			end;
-		end;
-
-		SessionTree = { Dirs = { Phobia = true } , Files = {} };
-		return SessionTree;
-	end;
-
-	local function SaveTree(Tree)
-		SessionTree = Tree;
-
-		if Database then
+-- Tier 1: EncodingService + AssetService -> EditableImage (identical to upstream).
+-- Tier 2: EncodingService only -> pixel data for the scanline renderer.
+-- Tier 3: pure-Lua base64 decode of the embedded alpha plane -> scanlines.
+local function prepareSheet()
+	if pixels or sheetImage or alphaBuffer then
+		return
+	end
+	local ok = pcall(function()
+		local enc = game:GetService("EncodingService")
+		local compressed = enc:Base64Decode(buffer.fromstring(sheetEncoded))
+		pixels = enc:DecompressBuffer(compressed, Enum.CompressionAlgorithm.Zstd)
+		assert(buffer.len(pixels) == sheetWidth * sheetHeight * 4, "Invalid Phobia UI image data")
+	end)
+	if ok and pixels then
+		if #hues == 0 then
+			measureSpectrum()
+		end
+		local image
+		local okContent, content = pcall(function()
+			local size = Vector2.new(sheetWidth, sheetHeight)
+			image = game:GetService("AssetService"):CreateEditableImage({ Size = size })
+			if not image then
+				return nil
+			end
+			image:WritePixelsBuffer(Vector2.zero, size, pixels)
+			-- Use an empty part of the existing atlas, without allocating a second image.
+			local ramp = buffer.create(256 * 32 * 4)
+			for i = 0, 255 do
+				buffer.writeu32(ramp, i * 4, 0xFFFFFF + i * 0x1000000)
+			end
+			for row = 1, 31 do
+				buffer.copy(ramp, row * 1024, ramp, 0, 1024)
+			end
+			image:WritePixelsBuffer(Vector2.new(4, 328), Vector2.new(256, 32), ramp)
+			return Content.fromObject(image)
+		end)
+		alphaBuffer = alphaFromRGBA(pixels)
+		pixels = nil
+		if okContent and content then
+			sheetImage, spriteContent = image, content
+		elseif image then
 			pcall(function()
-				Database.write(FSKey , Tree);
-
-				if type(Database.flush) == 'function' then
-					pcall(function()
-						Database.flush();
-					end);
-				end;
-			end);
-		end;
-	end;
-
-	local function EnsureDir(Tree , Path)
-		if Path == '' or Tree.Dirs[Path] then
-			return;
-		end;
-
-		local Parts = SplitPath(Path);
-		local Current = '';
-
-		for i , Part in ipairs(Parts) do
-			Current = (Current == '' and Part) or (Current .. '/' .. Part);
-			Tree.Dirs[Current] = true;
-		end;
-	end;
-
-	function FS.IsFolder(Path)
-		if NativeIsFolder then
-			local __ok , __res = pcall(NativeIsFolder , Path);
-
-			if __ok then
-				return __res == true;
-			end;
-		end;
-
-		local Tree = LoadTree();
-		return Tree.Dirs[Path] == true;
-	end;
-
-	function FS.MakeFolder(Path)
-		if NativeMakeFolder then
-			local __ok = pcall(NativeMakeFolder , Path);
-
-			if __ok then
-				return;
-			end;
-		end;
-
-		local Tree = LoadTree();
-		EnsureDir(Tree , tostring(Path));
-		SaveTree(Tree);
-	end;
-
-	function FS.IsFile(Path)
-		if NativeIsFile then
-			local __ok , __res = pcall(NativeIsFile , Path);
-
-			if __ok then
-				return __res == true;
-			end;
-		end;
-
-		local Tree = LoadTree();
-		return Tree.Files[Path] ~= nil;
-	end;
-
-	function FS.WriteFile(Path , Content)
-		if NativeWrite then
-			local __ok = pcall(NativeWrite , Path , Content);
-
-			if __ok then
-				return;
-			end;
-		end;
-
-		local Tree = LoadTree();
-		local Parts = SplitPath(tostring(Path));
-
-		if #Parts > 1 then
-			EnsureDir(Tree , Join(Parts , #Parts - 1));
-		end;
-
-		Tree.Files[tostring(Path)] = tostring(Content);
-		SaveTree(Tree);
-	end;
-
-	function FS.ReadFile(Path)
-		if NativeRead then
-			local __ok , __res = pcall(NativeRead , Path);
-
-			if __ok then
-				return __res;
-			end;
-		end;
-
-		local Tree = LoadTree();
-		return Tree.Files[tostring(Path)];
-	end;
-
-	function FS.ListFiles(Path)
-		if NativeListFiles then
-			local __ok , __res = pcall(NativeListFiles , Path);
-
-			if __ok and type(__res) == 'table' then
-				return __res;
-			end;
-		end;
-
-		local Tree = LoadTree();
-		local Out = {};
-		local Prefix = (Path == '' and '') or (tostring(Path) .. '/');
-		local PathLen = #Prefix;
-
-		for File in next , Tree.Files do
-			if string.sub(File , 1 , PathLen) == Prefix then
-				local Rest = string.sub(File , PathLen + 1);
-
-				if string.find(Rest , '/' , 1 , true) == nil then
-					Out[#Out + 1] = Prefix .. Rest;
-				end;
-			end;
-		end;
-
-		for Dir in next , Tree.Dirs do
-			if #Dir > PathLen and string.sub(Dir , 1 , PathLen) == Prefix then
-				local Rest = string.sub(Dir , PathLen + 1);
-
-				if string.find(Rest , '/' , 1 , true) == nil then
-					Out[#Out + 1] = Prefix .. Rest;
-				end;
-			end;
-		end;
-
-		return Out;
-	end;
-
-	function FS.DelFile(Path)
-		if NativeDelFile then
-			local __ok = pcall(NativeDelFile , Path);
-
-			if __ok then
-				return;
-			end;
-		end;
-
-		local Tree = LoadTree();
-		Tree.Files[tostring(Path)] = nil;
-		SaveTree(Tree);
-	end;
-end;
-
-Phobia.FS = FS;
-
-local writefile = FS.WriteFile;
-local readfile = FS.ReadFile;
-local isfile = FS.IsFile;
-local isfolder = FS.IsFolder;
-local makefolder = FS.MakeFolder;
-local listfiles = FS.ListFiles;
-local delfile = FS.DelFile;
-
---// Basic info --------------------------------------------------------------------------
--- No remote content: avatars are drawn with the built-in vector icon set.
-
-Phobia.RandomString = LPH_NO_VIRTUALIZE(function()
-	return string.rep(string.char(math.random(97,122)),math.random(1,4))..string.rep(string.char(math.random(97,122)),math.random(1,4))..string.rep(string.char(math.random(97,122)),math.random(1,4))..string.rep(string.char(math.random(97,122)),math.random(1,4))..string.rep(string.char(math.random(97,122)),math.random(1,4))..string.rep(string.char(math.random(97,122)),math.random(1,4))..string.rep(string.char(math.random(97,122)),math.random(1,4))..string.rep(string.char(math.random(97,122)),math.random(1,4))..string.rep(string.char(math.random(97,122)),math.random(1,4))..string.rep(string.char(math.random(97,122)),math.random(1,4))..string.rep(string.char(math.random(97,122)),math.random(1,4));
-end);
-
-ProtectGui(GlobalWindow);
-
-GlobalWindow.Name = Phobia.RandomString();
-GlobalWindow.IgnoreGuiInset = true;
-GlobalWindow.ZIndexBehavior = Enum.ZIndexBehavior.Global;
-GlobalWindow.ResetOnSpawn = false;
-GlobalWindow.Parent = CoreGui;
-
-Phobia.Scales = {
-	Small = UDim2.fromOffset(540,380),
-	Mobile = UDim2.fromOffset(640,385),
-	Default = UDim2.fromOffset(640 , 480),
-	Large = UDim2.fromOffset(800 , 600)
-};
-
-Phobia.IconColor = Color3.fromRGB(255, 255, 255);
-Phobia.ScreenGui = GlobalWindow;
-Phobia.Flags = {};
-Phobia.AccentColor = Color3.fromRGB(116, 94, 230);
-Phobia.MainColor = Color3.fromRGB(8, 8, 13);
-Phobia.RegisiteryColor = {};
-Phobia.NameRegisitry = {};
-Phobia.IsMosueOverOtherFrame = false;
--- the logo is the drawn "P" mark (no image assets)
-Phobia.GlobalLogo = 'phobia';
-
---========================================================================================--
---   Phobia.VectorIcons — built-in hand-drawn icon set                                    --
---   Every icon is a small vector drawing (strokes + fills) rendered with native          --
---   instances. Nothing is loaded from rbxassetid / icon packs — fully offline.           --
---========================================================================================--
-
-Phobia.Icons = {};
-
--- Design grid: 24 x 24 units, rendered at any pixel size (kept pixel-perfect).
-local GRID = 24;
-
-do
-	-- Spec reference:
-	--   w            default stroke width (grid units)
-	--   s            stroke list:
-	--     { p = {{x,y},...}, w }              polyline (round caps/joins)
-	--     { p = {{x,y},...}, c = true, w }    closed polyline
-	--     { l = {x1,y1,x2,y2}, w }            line
-	--     { a = {cx,cy,r,a0,a1}, w }          circular arc, degrees; 0 = right, 90 = down
-	--     { e = {cx,cy,rx,ry,a0,a1}, w }      elliptical arc
-	--     { q = {x,y,w,h,rad}, w }            rounded-rect outline
-	--   f            fills:
-	--     { d = {x,y,r} }                     filled dot
-	--     { r = {x,y,w,h,rad} }               filled rounded rect
-
-	local Icons = Phobia.Icons;
-
-	Icons['phobia'] = { w = 2.2, s = { -- the "P" logo mark inside a rounded frame
-		{ p = { {9, 18.2}, {9, 6.2}, {13, 6.2} } },
-		{ a = {13, 10.9, 4.7, 270, 450} },
-		{ p = { {13, 15.6}, {9, 15.6} } }
-	}, f = {
-		{ o = {3.2, 3.2, 17.6, 17.6, 4.6, 1.8} }
-	} };
-
-	Icons['circle'] = { w = 2, s = { -- plain ring (tab markers)
-		{ a = {12, 12, 7.2, 0, 360} }
-	} };
-
-	Icons['gear'] = { w = 2, s = {
-		{ a = {12, 12, 6.6, 0, 360} },
-		{ a = {12, 12, 2.8, 0, 360} },
-		{ l = {19, 12, 22, 12} },
-		{ l = {17.37, 17.37, 19.07, 19.07} },
-		{ l = {12, 19, 12, 22} },
-		{ l = {6.63, 17.37, 4.93, 19.07} },
-		{ l = {5, 12, 2, 12} },
-		{ l = {6.63, 6.63, 4.93, 4.93} },
-		{ l = {12, 5, 12, 2} },
-		{ l = {17.37, 6.63, 19.07, 4.93} }
-	} };
-
-	Icons['check'] = { w = 2.4, s = {
-		{ p = { {4.6, 12.6}, {9.6, 17.6}, {19.4, 6.4} } }
-	} };
-
-	Icons['chevron-large-right'] = { w = 2.4, s = { { p = { {9, 5}, {15.5, 12}, {9, 19} } } } };
-	Icons['chevron-large-left'] = { w = 2.4, s = { { p = { {15, 5}, {8.5, 12}, {15, 19} } } } };
-	Icons['chevron-small-down'] = { w = 2.2, s = { { p = { {6.5, 9.5}, {12, 15}, {17.5, 9.5} } } } };
-	Icons['chevron-small-up'] = { w = 2.2, s = { { p = { {6.5, 14.5}, {12, 9}, {17.5, 14.5} } } } };
-	Icons['chevron-small-right'] = { w = 2.2, s = { { p = { {9.5, 6.5}, {15, 12}, {9.5, 17.5} } } } };
-	Icons['chevron-small-left'] = { w = 2.2, s = { { p = { {14.5, 6.5}, {9, 12}, {14.5, 17.5} } } } };
-
-	Icons['three-dots-horizontal'] = { w = 2, f = { { d = {5, 12, 2} }, { d = {12, 12, 2} }, { d = {19, 12, 2} } } };
-	Icons['three-dots-vertical'] = { w = 2, f = { { d = {12, 5, 2} }, { d = {12, 12, 2} }, { d = {12, 19, 2} } } };
-
-	Icons['plus-large'] = { w = 2.2, s = { { l = {12, 5, 12, 19} }, { l = {5, 12, 19, 12} } } };
-	Icons['minus'] = { w = 2.2, s = { { l = {5, 12, 19, 12} } } };
-	Icons['x'] = { w = 2.2, s = { { l = {6, 6, 18, 18} }, { l = {18, 6, 6, 18} } } };
-
-	Icons['magnifying-glass'] = { w = 2.2, s = {
-		{ a = {10.5, 10.5, 6.6, 0, 360} },
-		{ l = {15.4, 15.4, 20.2, 20.2} }
-	} };
-
-	Icons['floppy-disk'] = { w = 2, s = {
-		{ q = {3.5, 3.5, 17, 17, 2.5} },
-		{ p = { {8.5, 3.5}, {8.5, 8.5}, {15.5, 8.5}, {15.5, 3.5} } },
-		{ q = {7.5, 12.5, 9, 8, 1} }
-	} };
-
-	Icons['trash-can'] = { w = 2, s = {
-		{ l = {4.5, 6.5, 19.5, 6.5} },
-		{ p = { {9.5, 6.5}, {9.5, 4}, {14.5, 4}, {14.5, 6.5} } },
-		{ q = {6, 6.5, 12, 14, 2} },
-		{ l = {10, 10.5, 10, 16.5} },
-		{ l = {14, 10.5, 14, 16.5} }
-	} };
-
-	Icons['folder'] = { w = 2, s = {
-		{ p = { {3, 20}, {3, 7}, {9, 7}, {11, 4.8}, {21, 4.8}, {21, 20}, {3, 20} } }
-	} };
-
-	Icons['file'] = { w = 2, s = {
-		{ p = { {6.5, 3.5}, {14.5, 3.5}, {19.5, 8.5}, {19.5, 20.5}, {6.5, 20.5} }, c = true },
-		{ p = { {14.5, 3.5}, {14.5, 8.5}, {19.5, 8.5} } },
-		{ l = {9.5, 12.5, 16.5, 12.5} , w = 1.8 },
-		{ l = {9.5, 16, 14.5, 16} , w = 1.8 }
-	} };
-
-	Icons['user'] = { w = 2, s = {
-		{ a = {12, 8.3, 3.6, 0, 360} },
-		{ a = {12, 15.4, 6.6, 180, 360} },
-		{ l = {5.4, 15.4, 5.4, 20.5} },
-		{ l = {18.6, 15.4, 18.6, 20.5} }
-	} };
-
-	Icons['shield'] = { w = 2, s = {
-		{ p = { {12, 3.5}, {5.5, 6.2}, {5.5, 12} } },
-		{ a = {12, 12, 6.5, 180, 0} },
-		{ p = { {18.5, 12}, {18.5, 6.2}, {12, 3.5} } }
-	} };
-
-	Icons['key'] = { w = 2, s = {
-		{ a = {7.8, 15.8, 3.9, 0, 360} },
-		{ l = {10.4, 13.2, 19.5, 4.1} },
-		{ l = {15.2, 8.4, 18.4, 11.6} }
-	} };
-
-	Icons['bell'] = { w = 2, s = {
-		{ a = {12, 8.6, 5.9, 180, 360} },
-		{ p = { {6.1, 8.6}, {6.1, 13}, {3.4, 17} } },
-		{ p = { {17.9, 8.6}, {17.9, 13}, {20.6, 17} } },
-		{ l = {3.4, 17, 20.6, 17} },
-		{ a = {12, 18.6, 2.5, 0, 180} }
-	} };
-
-	Icons['palette'] = { w = 2, s = {
-		{ a = {12, 12, 8.3, 0, 360} }
-	}, f = {
-		{ d = {8.6, 9.4, 1.5} }, { d = {13.4, 7.6, 1.5} }, { d = {16.6, 11.4, 1.5} }, { d = {10, 15.4, 1.5} }
-	} };
-
-	Icons['sliders'] = { w = 2, s = {
-		{ l = {4, 7.2, 12.2, 7.2} }, { l = {16.8, 7.2, 20, 7.2} },
-		{ l = {4, 12, 6.2, 12} }, { l = {10.8, 12, 20, 12} },
-		{ l = {4, 16.8, 13.7, 16.8} }, { l = {18.3, 16.8, 20, 16.8} },
-		{ a = {14.5, 7.2, 2.1, 0, 360} },
-		{ a = {8.5, 12, 2.1, 0, 360} },
-		{ a = {16, 16.8, 2.1, 0, 360} }
-	} };
-
-	Icons['home'] = { w = 2, s = {
-		{ p = { {3.5, 11.2}, {12, 3.8}, {20.5, 11.2} } },
-		{ p = { {5.8, 9.6}, {5.8, 20.2}, {18.2, 20.2}, {18.2, 9.6} } },
-		{ q = {9.9, 14.2, 4.2, 6, 1} }
-	} };
-
-	Icons['globe'] = { w = 2, s = {
-		{ a = {12, 12, 8.2, 0, 360} },
-		{ l = {3.8, 12, 20.2, 12} },
-		{ e = {12, 12, 3.9, 8.2, 90, 270} },
-		{ e = {12, 12, 3.9, 8.2, 270, 450} }
-	} };
-
-	Icons['terminal'] = { w = 2, s = {
-		{ q = {3, 4.5, 18, 15, 2.5} },
-		{ p = { {6.8, 8.5}, {10.3, 12}, {6.8, 15.5} } },
-		{ l = {12, 15.5, 16.8, 15.5} }
-	} };
-
-	Icons['alert'] = { w = 2, s = {
-		{ p = { {12, 3.6}, {21.2, 19.6}, {2.8, 19.6} }, c = true },
-		{ l = {12, 9.8, 12, 14} }
-	}, f = {
-		{ d = {12, 16.9, 1.3} }
-	} };
-
-	Icons['info'] = { w = 2, s = {
-		{ a = {12, 12, 8.2, 0, 360} },
-		{ l = {12, 11.6, 12, 16.4} }
-	}, f = {
-		{ d = {12, 8.4, 1.4} }
-	} };
-
-	Icons['heart'] = { w = 2, s = {
-		{ a = {7.6, 9.7, 4.8, 270, -90} },
-		{ a = {16.4, 9.7, 4.8, 270, 450} },
-		{ p = { {7.6, 4.9}, {12, 8.6}, {16.4, 4.9} } },
-		{ p = { {7.6, 14.5}, {12, 19.6}, {16.4, 14.5} } }
-	} };
-
-	Icons['star'] = { w = 2, s = {
-		{ p = { {12, 3.6}, {14.23, 9.53}, {20.56, 9.82}, {15.61, 13.77}, {17.29, 19.88}, {12, 16.4}, {6.71, 19.88}, {8.39, 13.77}, {3.44, 9.82}, {9.77, 9.53} }, c = true }
-	} };
-
-	Icons['lock'] = { w = 2, s = {
-		{ a = {12, 11.2, 3.7, 180, 360} },
-		{ q = {5.3, 11.2, 13.4, 9.6, 2} }
-	}, f = {
-		{ d = {12, 16, 1.5} }
-	} };
-
-	Icons['clock'] = { w = 2, s = {
-		{ a = {12, 12, 8.2, 0, 360} },
-		{ p = { {12, 7.4}, {12, 12.8}, {15.4, 14.8} } }
-	} };
-
-	Icons['eye'] = { w = 2, s = {
-		{ e = {12, 12, 8.6, 6.6, 180, 360} },
-		{ e = {12, 12, 8.6, 5, 180, 0} },
-		{ a = {12, 12, 2.7, 0, 360} }
-	}, f = {
-		{ d = {12, 12, 1.1} }
-	} };
-
-	Icons['refresh'] = { w = 2, s = {
-		{ a = {12, 12, 7.9, 50, 360} },
-		{ p = { {16.9, 8.9}, {19.9, 12}, {16.9, 15.1} } }
-	} };
-
-	Icons['download'] = { w = 2, s = {
-		{ l = {12, 4.4, 12, 13.6} },
-		{ p = { {7.2, 10}, {12, 14.8}, {16.8, 10} } },
-		{ p = { {4.6, 15}, {4.6, 19.4}, {19.4, 19.4}, {19.4, 15} } }
-	} };
-
-	Icons['upload'] = { w = 2, s = {
-		{ l = {12, 14.6, 12, 4.6} },
-		{ p = { {7.2, 9.4}, {12, 4.6}, {16.8, 9.4} } },
-		{ p = { {4.6, 15}, {4.6, 19.4}, {19.4, 19.4}, {19.4, 15} } }
-	} };
-
-	Icons['image'] = { w = 2, s = {
-		{ q = {3.5, 4.5, 17, 15, 2.5} },
-		{ p = { {6.3, 17.3}, {10.8, 12.6}, {13.8, 15.6}, {15.9, 13.6}, {19.3, 17} } }
-	}, f = {
-		{ d = {8.8, 9.4, 1.7} }
-	} };
-
-	Icons['message'] = { w = 2, s = {
-		{ q = {3.5, 4.5, 17, 13, 2.5} },
-		{ p = { {8, 17.5}, {8, 21}, {12, 17.5} } }
-	} };
-
-	Icons['zap'] = { w = 2, s = {
-		{ p = { {12.8, 3}, {5.8, 13.4}, {11, 13.4}, {10.4, 21}, {18.2, 10.4}, {12.9, 10.4} }, c = true }
-	} };
-
-	Icons['flame'] = { w = 2, s = {
-		{ a = {12, 14.2, 7.6, 300, 600} },
-		{ p = { {8.2, 7.63}, {12, 3.2}, {15.8, 7.63} } },
-		{ a = {12, 16, 3.6, 140, 400} }
-	} };
-
-	Icons['gamepad'] = { w = 2, s = {
-		{ q = {2.8, 7.5, 18.4, 9.5, 4.7} },
-		{ l = {7, 10.4, 7, 14.1} },
-		{ l = {5.15, 12.25, 8.85, 12.25} }
-	}, f = {
-		{ d = {15.6, 11.2, 1.15} }, { d = {18.2, 13.4, 1.15} }
-	} };
-
-	Icons['monitor'] = { w = 2, s = {
-		{ q = {3, 4.3, 18, 12.4, 2} },
-		{ l = {12, 16.7, 12, 19.6} },
-		{ l = {8.4, 19.6, 15.6, 19.6} }
-	} };
-
-	Icons['list'] = { w = 2, s = {
-		{ l = {8.6, 6.6, 20, 6.6} }, { l = {8.6, 12, 20, 12} }, { l = {8.6, 17.4, 20, 17.4} }
-	}, f = {
-		{ d = {4.9, 6.6, 1.25} }, { d = {4.9, 12, 1.25} }, { d = {4.9, 17.4, 1.25} }
-	} };
-
-	Icons['menu'] = { w = 2, s = {
-		{ l = {4, 7, 20, 7} }, { l = {4, 12, 20, 12} }, { l = {4, 17, 20, 17} }
-	} };
-
-	Icons['wifi'] = { w = 2, s = {
-		{ a = {12, 18.2, 4.8, 215, 325} },
-		{ a = {12, 18.2, 8.2, 215, 325} },
-		{ a = {12, 18.2, 11.6, 215, 325} }
-	}, f = {
-		{ d = {12, 18.2, 1.5} }
-	} };
-
-	Icons['bug'] = { w = 2, s = {
-		{ e = {12, 13, 5.4, 6.6, 0, 360} },
-		{ l = {12, 6.4, 12, 19.6} },
-		{ p = { {9.3, 7}, {7.4, 4.6} } },
-		{ p = { {14.7, 7}, {16.6, 4.6} } },
-		{ l = {6.6, 10.8, 3.6, 10} },
-		{ l = {6.6, 14.6, 3.6, 15.6} },
-		{ l = {17.4, 10.8, 20.4, 10} },
-		{ l = {17.4, 14.6, 20.4, 15.6} }
-	} };
-
-	Icons['cloud'] = { w = 2, s = {
-		{ a = {9.2, 13.6, 3.9, 90, 270} },
-		{ a = {14.3, 11.6, 5.2, 270, 450} },
-		{ p = { {9.2, 9.7}, {11, 7.6}, {13, 6.6}, {14.3, 6.4} } },
-		{ l = {5.4, 17.4, 18.6, 17.4} }
-	} };
-
-	Icons['cpu'] = { w = 2, s = {
-		{ q = {6.4, 6.4, 11.2, 11.2, 1.8} },
-		{ q = {10, 10, 4, 4, 0.8} },
-		{ l = {9.2, 3.4, 9.2, 6.4} }, { l = {14.8, 3.4, 14.8, 6.4} },
-		{ l = {9.2, 17.6, 9.2, 20.6} }, { l = {14.8, 17.6, 14.8, 20.6} },
-		{ l = {3.4, 9.2, 6.4, 9.2} }, { l = {3.4, 14.8, 6.4, 14.8} },
-		{ l = {17.6, 9.2, 20.6, 9.2} }, { l = {17.6, 14.8, 20.6, 14.8} }
-	} };
-
-	Icons['logout'] = { w = 2, s = {
-		{ p = { {11.5, 4}, {5.8, 4}, {5.8, 20}, {11.5, 20} } },
-		{ l = {9, 12, 20.4, 12} },
-		{ p = { {17.4, 8.9}, {20.5, 12}, {17.4, 15.1} } }
-	} };
-
-	Icons['exit-rect'] = { w = 2, s = {
-		{ q = {3.5, 4.5, 10.5, 15, 2} },
-		{ l = {6.5, 12, 20.4, 12} },
-		{ p = { {17.4, 8.9}, {20.5, 12}, {17.4, 15.1} } }
-	} };
-
-	Icons['play'] = { w = 2, s = {
-		{ p = { {8.6, 5.6}, {18.4, 12}, {8.6, 18.4} }, c = true }
-	} };
-
-	Icons['pause'] = { w = 2.2, s = {
-		{ l = {9.4, 6, 9.4, 18} }, { l = {14.6, 6, 14.6, 18} }
-	} };
-
-	Icons['crosshair'] = { w = 2, s = {
-		{ a = {12, 12, 7.6, 0, 360} },
-		{ l = {12, 3.2, 12, 6.4} }, { l = {12, 17.6, 12, 20.8} },
-		{ l = {3.2, 12, 6.4, 12} }, { l = {17.6, 12, 20.8, 12} }
-	}, f = {
-		{ d = {12, 12, 1.2} }
-	} };
-
-	Icons['copy'] = { w = 2, s = {
-		{ q = {8.6, 8.6, 11.8, 11.8, 2} },
-		{ p = { {15.6, 8.6}, {15.6, 4.6}, {4.6, 4.6}, {4.6, 15.6}, {8.6, 15.6} } }
-	} };
-
-	Icons['edit'] = { w = 2, s = {
-		{ p = { {15.2, 4.8}, {19.2, 8.8}, {7.8, 20.2}, {3.6, 20.4}, {3.8, 16.2} }, c = true },
-		{ l = {14.2, 5.8, 18.2, 9.8} }
-	} };
-
-	Icons['skull'] = { w = 2, s = {
-		{ a = {12, 10.6, 7.7, 0, 360} },
-		{ l = {9.6, 18.3, 9.6, 21} }, { l = {12, 18.3, 12, 21.2} }, { l = {14.4, 18.3, 14.4, 21} }
-	}, f = {
-		{ d = {9.3, 10.2, 1.5} }, { d = {14.7, 10.2, 1.5} }, { d = {12, 13.6, 1.2} }
-	} };
-
-	Icons['ghost'] = { w = 2, s = {
-		{ a = {12, 12.4, 8, 180, 360} },
-		{ l = {4, 12.4, 4, 19.4} }, { l = {20, 12.4, 20, 19.4} },
-		{ p = { {4, 19.4}, {6.7, 16.6}, {9.3, 19.4}, {12, 16.6}, {14.6, 19.4}, {17.3, 16.6}, {20, 19.4} } }
-	}, f = {
-		{ d = {9.3, 11.4, 1.5} }, { d = {14.7, 11.4, 1.5} }
-	} };
-
-	-- Friendly aliases
-	Icons['settings'] = Icons['gear'];
-	Icons['search'] = Icons['magnifying-glass'];
-	Icons['save'] = Icons['floppy-disk'];
-	Icons['trash'] = Icons['trash-can'];
-	Icons['plus'] = Icons['plus-large'];
-	Icons['cross'] = Icons['x'];
-	Icons['close'] = Icons['x'];
-	Icons['dots'] = Icons['three-dots-horizontal'];
-	Icons['target'] = Icons['crosshair'];
-	Icons['crosshairs'] = Icons['crosshair'];
-	Icons['paint'] = Icons['palette'];
-	Icons['chat'] = Icons['message'];
-	Icons['image-icon'] = Icons['image'];
-	Icons['rotate'] = Icons['refresh'];
-	Icons['rotate-cw'] = Icons['refresh'];
-	Icons['sword'] = Icons['zap'];
-	Icons['log-out'] = Icons['logout'];
-	Icons['log-in'] = Icons['logout'];
-	Icons['grid'] = Icons['gamepad'];
-	Icons['list-check'] = Icons['list'];
-end;
-
--- Heavier stroke variant for "<name>-bold" icon requests
-function Phobia.Icons.BoldVariant(Spec)
-	local Copy = { w = (Spec.w or 2) * 1.3 , s = {} , f = {} };
-
-	for i , Stroke in ipairs(Spec.s or {}) do
-		local Clone = {};
-
-		for Key , Value in pairs(Stroke) do
-			Clone[Key] = Value;
-		end;
-
-		Clone.w = (Stroke.w or Spec.w or 2) * 1.3;
-		Copy.s[i] = Clone;
-	end;
-
-	for i , Fill in ipairs(Spec.f or {}) do
-		local Clone = {};
-
-		for Key , Value in pairs(Fill) do
-			if Key == 'o' then
-				local O = {};
-
-				for j , v in ipairs(Value) do
-					O[j] = (j == 6) and (v * 1.3) or v;    -- thickness scales, geometry stays
-				end;
-
-				Clone[Key] = O;
-			else
-				Clone[Key] = Value;
-			end;
-		end;
-
-		Copy.f[i] = Clone;
-	end;
-
-	return Copy;
-end;
-
---// Vector rendering primitives ----------------------------------------------------------
-
--- Expands an icon spec into primitive ops (grid space)
-local function IconOps(Spec)
-	local Ops = {};
-
-	local function PushPolyline(Pts , Width , Close)
-		local Count = #Pts;
-
-		if Count < 2 then
-			return;
-		end;
-
-		Ops[#Ops + 1] = { t = 's' , p = Pts , w = Width , c = Close };
-
-		if Close then
-			Ops[#Ops + 1] = { t = 's' , p = { Pts[Count] , Pts[1] } , w = Width };
-		end;
-	end;
-
-	local function ArcPoints(cx , cy , rx , ry , a0 , a1 , Width)
-		local Sweep = math.abs(a1 - a0);
-		local AvgR = (rx + ry) / 2;
-		local ArcLen = Sweep / 180 * math.pi * AvgR;
-		local Steps = math.max(2 , math.ceil(ArcLen / 2.2));
-		local Pts = {};
-
-		for i = 0 , Steps do
-			local Ang = math.rad(a0 + (a1 - a0) * i / Steps);
-			Pts[#Pts + 1] = { cx + rx * math.cos(Ang) , cy + ry * math.sin(Ang) };
-		end;
-
-		PushPolyline(Pts , Width , false);
-	end;
-
-	local function RoundedRectPoints(x , y , w , h , r)
-		r = math.min(r or 0 , w / 2 , h / 2);
-		local x2 , y2 = x + w , y + h;
-		local Pts = {};
-
-		local function Corner(cx , cy , a0 , a1)
-			for i = 0 , 3 do
-				local Ang = math.rad(a0 + (a1 - a0) * i / 3);
-				Pts[#Pts + 1] = { cx + r * math.cos(Ang) , cy + r * math.sin(Ang) };
-			end;
-		end;
-
-		if r <= 0.01 then
-			Pts[#Pts + 1] = { x , y };
-			Pts[#Pts + 1] = { x2 , y };
-			Pts[#Pts + 1] = { x2 , y2 };
-			Pts[#Pts + 1] = { x , y2 };
-			Pts[#Pts + 1] = { x , y };
-		else
-			Pts[#Pts + 1] = { x + r , y };
-			Pts[#Pts + 1] = { x2 - r , y };
-			Corner(x2 - r , y + r , 270 , 360);
-			Pts[#Pts + 1] = { x2 , y2 - r };
-			Corner(x2 - r , y2 - r , 0 , 90);
-			Pts[#Pts + 1] = { x + r , y2 };
-			Corner(x + r , y2 - r , 90 , 180);
-			Pts[#Pts + 1] = { x , y + r };
-			Corner(x + r , y + r , 180 , 270);
-		end;
-
-		return Pts;
-	end;
-
-	for _ , Stroke in ipairs(Spec.s or {}) do
-		local Width = Stroke.w or Spec.w or 2;
-
-		if Stroke.p then
-			PushPolyline(Stroke.p , Width , Stroke.c == true);
-		elseif Stroke.l then
-			local L = Stroke.l;
-			PushPolyline({ { L[1] , L[2] } , { L[3] , L[4] } } , Width , false);
-		elseif Stroke.a then
-			local A = Stroke.a;
-			ArcPoints(A[1] , A[2] , A[3] , A[3] , A[4] , A[5] , Width);
-		elseif Stroke.e then
-			local E = Stroke.e;
-			ArcPoints(E[1] , E[2] , E[3] , E[4] , E[5] , E[6] , Width);
-		elseif Stroke.q then
-			local Q = Stroke.q;
-			PushPolyline(RoundedRectPoints(Q[1] , Q[2] , Q[3] , Q[4] , Q[5]) , Width , false);
-		end;
-	end;
-
-	for _ , Fill in ipairs(Spec.f or {}) do
-		if Fill.d then
-			Ops[#Ops + 1] = { t = 'd' , x = Fill.d[1] , y = Fill.d[2] , r = Fill.d[3] };
-		elseif Fill.r then
-			Ops[#Ops + 1] = { t = 'r' , x = Fill.r[1] , y = Fill.r[2] , w = Fill.r[3] , h = Fill.r[4] , rad = Fill.r[5] or 0 };
-		elseif Fill.o then
-			-- outlined rounded rect (UIStroke): { x , y , w , h , cornerRadius , thickness }
-			Ops[#Ops + 1] = { t = 'o' , x = Fill.o[1] , y = Fill.o[2] , w = Fill.o[3] , h = Fill.o[4] , rad = Fill.o[5] or 0 , wt = Fill.o[6] or 1 };
-		end;
-	end;
-
-	return Ops;
-end;
-
-Phobia.IconRecords = setmetatable({} , { __mode = 'k' });
-
-local ICON_HOLDER_PREFIX = 'PhobiaIcon_';
-
--- Removes a previously drawn icon from a container.
--- Uses the holder NAME (no instance attributes: engine proxies may not support them).
-function Phobia.Icons.Clear(Target)
-	if typeof(Target) ~= 'Instance' then
-		return;
-	end;
-
-	for _ , Child in ipairs(Target:GetChildren()) do
-		if string.sub(tostring(Child.Name) , 1 , #ICON_HOLDER_PREFIX) == ICON_HOLDER_PREFIX then
-			Phobia.IconRecords[Target] = nil;
-			Child:Destroy();
-		end;
-	end;
-end;
-
--- Draws an icon into any Frame / TextLabel / TextButton / ImageButton
--- Opts: { Size = px, Color = Color3, Transparency = number, ZIndex = number }
---
--- Implementation notes (engine-compatibility):
---   * only Frame + UICorner instances are used (engine whitelist)
---   * no value objects (NumberValue/Color3Value) and no instance attributes —
---     animations tween the stroke frames directly through TweenService
---   * the icon is built inside a pcall BEFORE the target content is cleared,
---     so any engine-specific failure keeps the element visible (letter fallback)
-function Phobia:ApplyIcon(Target , Name , Opts)
-	if typeof(Target) ~= 'Instance' then
-		return nil;
-	end;
-
-	Opts = Opts or {};
-	Phobia.Icons.Clear(Target);
-
-	if type(Name) ~= 'string' then
-		return nil;
-	end;
-
-	local Bold = false;
-	local Lower = string.lower(Name);
-
-	if string.sub(Lower , -5) == '-bold' then
-		Bold = true;
-		Name = string.sub(Name , 1 , -6);
-	end;
-
-	local Spec = Phobia.Icons[Name];
-
-	if not Spec then
-		return nil;
-	end;
-
-	if Bold then
-		Spec = Phobia.Icons.BoldVariant(Spec);
-	end;
-
-	local Size = Opts.Size or 16;
-	local Color = Opts.Color;
-
-	if not Color and (Target:IsA('TextLabel') or Target:IsA('TextButton')) then
-		Color = Target.TextColor3;
-	end;
-
-	Color = Color or Phobia.IconColor;
-
-	local Transparency = Opts.Transparency;
-
-	if Transparency == nil and (Target:IsA('TextLabel') or Target:IsA('TextButton')) then
-		Transparency = Target.TextTransparency;
-	end;
-
-	Transparency = Transparency or 0;
-
-	local BuildOk , BuildResult = pcall(function()
-		local BaseZ = Opts.ZIndex or Target.ZIndex or 1;
-
-		local Holder = Instance.new('Frame');
-		Holder.Name = ICON_HOLDER_PREFIX .. Name;
-		Holder.AnchorPoint = Vector2.new(0.5 , 0.5);
-		Holder.Position = UDim2.fromScale(0.5 , 0.5);
-		Holder.Size = UDim2.fromOffset(Size , Size);
-		Holder.BackgroundTransparency = 1;
-		Holder.BorderSizePixel = 0;
-		Holder.ZIndex = BaseZ;
-
-		local Frames = {};
-		local Strokes = {};
-		local K = Size / GRID;
-		local Ops = IconOps(Spec);
-
-		local function MakeSeg(Cx , Cy , Len , Rot , Width)
-			local Frame = Instance.new('Frame');
-			Frame.Name = 's';
-			Frame.AnchorPoint = Vector2.new(0.5 , 0.5);
-			Frame.Position = UDim2.fromOffset(Cx , Cy);
-			Frame.Size = UDim2.fromOffset(math.max(Len , 0.1) , Width);
-			Frame.Rotation = Rot;
-			Frame.BackgroundColor3 = Color;
-			Frame.BackgroundTransparency = Transparency;
-			Frame.BorderSizePixel = 0;
-			Frame.ZIndex = BaseZ + 1;
-			Frame.Parent = Holder;
-
-			local Corner = Instance.new('UICorner');
-			Corner.CornerRadius = UDim.new(1 , 0);
-			Corner.Parent = Frame;
-
-			Frames[#Frames + 1] = Frame;
-		end;
-
-		local function MakeDot(Cx , Cy , D)
-			local Frame = Instance.new('Frame');
-			Frame.Name = 'd';
-			Frame.AnchorPoint = Vector2.new(0.5 , 0.5);
-			Frame.Position = UDim2.fromOffset(Cx , Cy);
-			Frame.Size = UDim2.fromOffset(math.max(D , 0.6) , math.max(D , 0.6));
-			Frame.BackgroundColor3 = Color;
-			Frame.BackgroundTransparency = Transparency;
-			Frame.BorderSizePixel = 0;
-			Frame.ZIndex = BaseZ + 1;
-			Frame.Parent = Holder;
-
-			local Corner = Instance.new('UICorner');
-			Corner.CornerRadius = UDim.new(1 , 0);
-			Corner.Parent = Frame;
-
-			Frames[#Frames + 1] = Frame;
-		end;
-
-		local function MakeOutline(X , Y , W , H , Rad , Thickness)
-			local Frame = Instance.new('Frame');
-			Frame.Name = 'o';
-			Frame.Position = UDim2.fromOffset(X , Y);
-			Frame.Size = UDim2.fromOffset(math.max(W , 1) , math.max(H , 1));
-			Frame.BackgroundTransparency = 1;
-			Frame.BorderSizePixel = 0;
-			Frame.ZIndex = BaseZ + 1;
-			Frame.Parent = Holder;
-
-			local Corner = Instance.new('UICorner');
-			Corner.CornerRadius = UDim.new(0 , math.max((Rad or 0) * K , 1));
-			Corner.Parent = Frame;
-
-			local Stroke = Instance.new('UIStroke');
-			Stroke.Color = Color;
-			Stroke.Thickness = math.max(Thickness * K , 1);
-			Stroke.Transparency = Transparency;
-			Stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border;
-			Stroke.Parent = Frame;
-
-			Strokes[#Strokes + 1] = Stroke;
-			Frames[#Frames + 1] = Frame;
-		end;
-
-		local function MakeRect(X , Y , W , H , Rad)
-			local Frame = Instance.new('Frame');
-			Frame.Name = 'r';
-			Frame.Position = UDim2.fromOffset(X , Y);
-			Frame.Size = UDim2.fromOffset(math.max(W , 0.6) , math.max(H , 0.6));
-			Frame.BackgroundColor3 = Color;
-			Frame.BackgroundTransparency = Transparency;
-			Frame.BorderSizePixel = 0;
-			Frame.ZIndex = BaseZ + 1;
-			Frame.Parent = Holder;
-
-			if Rad and Rad > 0.01 then
-				local Corner = Instance.new('UICorner');
-				Corner.CornerRadius = UDim.new(0 , Rad * K);
-				Corner.Parent = Frame;
-			end;
-
-			Frames[#Frames + 1] = Frame;
-		end;
-
-		for _ , Op in ipairs(Ops) do
-			if Op.t == 's' then
-				local Pts = Op.p;
-				local Width = math.max(Op.w * K , 1);
-
-				for i = 1 , (#Pts - 1) do
-					local x1 , y1 = Pts[i][1] * K , Pts[i][2] * K;
-					local x2 , y2 = Pts[i + 1][1] * K , Pts[i + 1][2] * K;
-					local dx , dy = x2 - x1 , y2 - y1;
-					local Len = math.sqrt(dx * dx + dy * dy);
-
-					if Len > 0.05 then
-						MakeSeg((x1 + x2) / 2 , (y1 + y2) / 2 , Len , math.deg(Atan2(dy , dx)) , Width);
-					end;
-				end;
-			elseif Op.t == 'd' then
-				MakeDot(Op.x * K , Op.y * K , Op.r * 2 * K);
-			elseif Op.t == 'r' then
-				MakeRect(Op.x * K , Op.y * K , Op.w * K , Op.h * K , Op.rad);
-			elseif Op.t == 'o' then
-				MakeOutline(Op.x * K , Op.y * K , Op.w * K , Op.h * K , Op.rad , Op.wt or 1);
-			end;
-		end;
-
-		return { Holder = Holder , Frames = Frames , Strokes = Strokes };
-	end);
-
-	if not BuildOk then
-		warn('[Phobia] icon "' .. tostring(Name) .. '" render failed: ' .. tostring(BuildResult));
-
-		-- visible fallback so the element is not blank
-		if Target:IsA('TextLabel') or Target:IsA('TextButton') then
-			Target.Text = string.upper(string.sub(Name , 1 , 1));
-		end;
-
-		return nil;
-	end;
-
-	local Holder = BuildResult.Holder;
-	local Frames = BuildResult.Frames;
-	local Strokes = BuildResult.Strokes;
-
-	-- commit: clear the old content only after a successful build
-	if Target:IsA('TextLabel') or Target:IsA('TextButton') then
-		Target.Text = '';
-	end;
-
-	Holder.Parent = Target;
-
-	local Record = {
-		Name = Name,
-		Root = Holder,
-		Frames = Frames,
-		Strokes = Strokes,
-	};
-
-	function Record.SetColor(_ , C)
-		for _ , Frame in ipairs(Frames) do
-			Frame.BackgroundColor3 = C;
-		end;
-
-		for _ , Stroke in ipairs(Strokes) do
-			Stroke.Color = C;
-		end;
-	end;
-
-	function Record.SetTransparency(_ , T)
-		T = Clamp(T , 0 , 1);
-
-		for _ , Frame in ipairs(Frames) do
-			Frame.BackgroundTransparency = T;
-		end;
-
-		for _ , Stroke in ipairs(Strokes) do
-			Stroke.Transparency = T;
-		end;
-	end;
-
-	function Record.Destroy(_)
-		Phobia.IconRecords[Target] = nil;
-		Holder:Destroy();
-	end;
-
-	Phobia.IconRecords[Target] = Record;
-
-	return Record;
-end;
-
--- TweenService adapter: lets the UI animate drawn icons exactly like text icons
--- (PlayAnimate on an icon container handles TextTransparency / ImageTransparency / TextColor3)
-function Phobia.Icons.Animate(Target , Info , Property)
-	local Record = Phobia.IconRecords[Target];
-
-	if not Record then
-		return nil;
-	end;
-
-	local Fallback = Info or TweenInfo.new(0.25);
-	local MainTween = nil;
-	local TargetT = nil;
-	local TargetTKey = nil;
-	local TargetC = nil;
-	local Others = nil;
-
-	for Key , Value in pairs(Property) do
-		if Key == 'TextTransparency' or Key == 'ImageTransparency' then
-			TargetT = Value;
-			TargetTKey = Key;
-		elseif Key == 'TextColor3' then
-			TargetC = Value;
-		else
-			Others = Others or {};
-			Others[Key] = Value;
-		end;
-	end;
-
-	if TargetT ~= nil then
-		-- keep the host label in sync (visibility gates watch its transparency)
-		local MirrorProps = nil;
-
-		if TargetTKey == 'ImageTransparency' and (Target:IsA('ImageLabel') or Target:IsA('ImageButton')) then
-			MirrorProps = { ImageTransparency = TargetT };
-		elseif Target:IsA('TextLabel') or Target:IsA('TextButton') then
-			MirrorProps = { TextTransparency = TargetT };
-		end;
-
-		if MirrorProps then
-			local LabelTween = TweenService:Create(Target , Fallback , MirrorProps);
-
-			LabelTween:Play();
-
-			MainTween = LabelTween;
-		end;
-
-		for _ , Frame in ipairs(Record.Frames) do
-			local T = TweenService:Create(Frame , Fallback , { BackgroundTransparency = TargetT });
-
-			T:Play();
-		end;
-
-		for _ , Stroke in ipairs(Record.Strokes or {}) do
-			local T = TweenService:Create(Stroke , Fallback , { Transparency = TargetT });
-
-			T:Play();
-		end;
-	end;
-
-	if TargetC ~= nil then
-		if Target:IsA('TextLabel') or Target:IsA('TextButton') then
-			local LabelTween = TweenService:Create(Target , Fallback , { TextColor3 = TargetC });
-
-			LabelTween:Play();
-
-			MainTween = MainTween or LabelTween;
-		end;
-
-		for _ , Frame in ipairs(Record.Frames) do
-			local T = TweenService:Create(Frame , Fallback , { BackgroundColor3 = TargetC });
-
-			T:Play();
-		end;
-
-		for _ , Stroke in ipairs(Record.Strokes or {}) do
-			local T = TweenService:Create(Stroke , Fallback , { Color = TargetC });
-
-			T:Play();
-		end;
-	end;
-
-	if Others then
-		local TweenC = TweenService:Create(Target , Fallback , Others);
-
-		TweenC:Play();
-
-		MainTween = MainTween or TweenC;
-	end;
-
-	return MainTween;
-end;
-
-
-function Phobia:AddSignal(RBXSignal)
-	if Phobia.UnloadEnabled then
-		table.insert(Phobia.GlobalSignals,RBXSignal);
-	end;
-
-	return RBXSignal;
-end;
-
-function Phobia:AddQuery(ItemRoot: Frame , Name : string)
-	table.insert(Phobia.NameRegisitry , {
-		Root = ItemRoot,
-		Idx = Name,
-	});
-end;
-
-function Encryption.new(data: string)
-	local bytes = {};
-	local encrypt_seed = ((#data + 3782) % 111) + 1;
-
-	string.gsub(data , '.', LPH_NO_VIRTUALIZE(function(dt)
-		table.insert(bytes , tostring(dt:byte() + encrypt_seed));
-	end));
-
-	local concatbyte = table.concat(bytes,'?');
-
-	TableClear(bytes);
-
-	return "{"..tostring(encrypt_seed + 72667).."}?"..concatbyte;
-end;
-
-function Encryption.reverse(data: string)
-	local main_data = string.split(data,'?');
-	local seed_str = main_data[1]:gsub('{',''):gsub('}','');
-	local seed = tonumber(seed_str) or 0;
-
-	local ks = {};
-	local real_seed = seed - 72667;
-
-	for i,v in next , main_data do
-		if i > 1 then
-			local fake_byte = tonumber(v);
-			table.insert(ks , string.char(fake_byte - real_seed))	
-		end;
-	end;
-
-	local data = table.concat(ks);
-
-	TableClear(ks);
-
-	return data;
-end;
-
-do
-	local b='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-
-	Phobia.Base64Encode = LPH_NO_VIRTUALIZE(function(data)
-		return ((data:gsub('.', function(x) 
-			local r,b='',x:byte()
-			for i=8,1,-1 do r=r..(b%2^i-b%2^(i-1)>0 and '1' or '0') end
-			return r;
-		end)..'0000'):gsub('%d%d%d?%d?%d?%d?', function(x)
-			if (#x < 6) then return '' end
-			local c=0
-			for i=1,6 do c=c+(x:sub(i,i)=='1' and 2^(6-i) or 0) end
-			return b:sub(c+1,c+1)
-		end)..({ '', '==', '=' })[#data%3+1])
-	end);
-
-	Phobia.Base64Decode = LPH_NO_VIRTUALIZE(function(data)
-		data = string.gsub(data, '[^'..b..'=]', '')
-		return (data:gsub('.', function(x)
-			if (x == '=') then return '' end
-			local r,f='',(b:find(x)-1)
-			for i=6,1,-1 do r=r..(f%2^i-f%2^(i-1)>0 and '1' or '0') end
-			return r;
-		end):gsub('%d%d%d?%d?%d?%d?%d?%d?', function(x)
-			if (#x ~= 8) then return '' end
-			local c=0
-			for i=1,8 do c=c+(x:sub(i,i)=='1' and 2^(8-i) or 0) end
-			return string.char(c)
-		end))
-	end);
-end;
-
-Phobia.LoadIcon = LPH_NO_VIRTUALIZE(function()
-	Phobia.RobloxIcon = {
-		["3d-cube-arrow-left"] = "3d-cube-arrow-left",
-		["amazon"] = "amazon",
-		["arm-left"] = "arm-left",
-		["arm-right"] = "arm-right",
-		["arrow-curl-to-left"] = "arrow-curl-to-left",
-		["arrow-curl-to-right"] = "arrow-curl-to-right",
-		["arrow-down-to-line"] = "arrow-down-to-line",
-		["arrow-large-down"] = "arrow-large-down",
-		["arrow-large-left"] = "arrow-large-left",
-		["arrow-large-right"] = "arrow-large-right",
-		["arrow-large-up"] = "arrow-large-up",
-		["arrow-right-from-portrait-rectangle"] = "arrow-right-from-portrait-rectangle",
-		["arrow-right-to-portrait-rectangle"] = "arrow-right-to-portrait-rectangle",
-		["arrow-rotate-down-dashed"] = "arrow-rotate-down-dashed",
-		["arrow-rotate-right"] = "arrow-rotate-right",
-		["arrow-rotate-right-dashed"] = "arrow-rotate-right-dashed",
-		["arrow-small-down"] = "arrow-small-down",
-		["arrow-small-left"] = "arrow-small-left",
-		["arrow-small-right"] = "arrow-small-right",
-		["arrow-small-up"] = "arrow-small-up",
-		["arrow-spin-clockwise"] = "arrow-spin-clockwise",
-		["arrow-spin-clockwise-10"] = "arrow-spin-clockwise-10",
-		["arrow-spin-clockwise-15"] = "arrow-spin-clockwise-15",
-		["arrow-spin-clockwise-30"] = "arrow-spin-clockwise-30",
-		["arrow-spin-counter-clockwise-10"] = "arrow-spin-counter-clockwise-10",
-		["arrow-spin-counter-clockwise-15"] = "arrow-spin-counter-clockwise-15",
-		["arrow-spin-counter-clockwise-30"] = "arrow-spin-counter-clockwise-30",
-		["arrow-thick-to-left"] = "arrow-thick-to-left",
-		["arrow-thick-to-right"] = "arrow-thick-to-right",
-		["arrow-up-from-landscape-rectangle"] = "arrow-up-from-landscape-rectangle",
-		["arrow-up-right-from-square"] = "arrow-up-right-from-square",
-		["arrow-wide-short-down"] = "arrow-wide-short-down",
-		["arrow-wide-short-left"] = "arrow-wide-short-left",
-		["arrow-wide-short-right"] = "arrow-wide-short-right",
-		["arrow-wide-short-up"] = "arrow-wide-short-up",
-		["arrows-small-directional"] = "arrows-small-directional",
-		["audio-wave-dotted-line"] = "audio-wave-dotted-line",
-		["backpack"] = "backpack",
-		["beard"] = "beard",
-		["bell"] = "bell",
-		["bell-clock"] = "bell-clock",
-		["bell-plus"] = "bell-plus",
-		["bell-slash"] = "bell-slash",
-		["belt"] = "belt",
-		["binoculars"] = "binoculars",
-		["book-closed"] = "book-closed",
-		["bookmark"] = "bookmark",
-		["bow-tie"] = "bow-tie",
-		["building-store"] = "building-store",
-		["bullet-flying"] = "bullet-flying",
-		["butterfly-wings"] = "butterfly-wings",
-		["calendar"] = "calendar",
-		["calendar-plus"] = "calendar-plus",
-		["calendar-star"] = "calendar-star",
-		["camera-small"] = "camera-small",
-		["caret-small-down"] = "caret-small-down",
-		["caret-small-left"] = "caret-small-left",
-		["caret-small-right"] = "caret-small-right",
-		["caret-small-up"] = "caret-small-up",
-		["chain-link"] = "chain-link",
-		["chart-four-vertical-bars"] = "chart-four-vertical-bars",
-		["chart-line"] = "chart-line",
-		["chart-pie"] = "chart-pie",
-		["chart-scatter-plot"] = "chart-scatter-plot",
-		["chart-three-vertical-bars"] = "chart-three-vertical-bars",
-		["check"] = "check",
-		["check-large"] = "check-large",
-		["check-small"] = "check-small",
-		["chevron-large-down"] = "chevron-large-down",
-		["chevron-large-down-to-line"] = "chevron-large-down-to-line",
-		["chevron-large-left"] = "chevron-large-left",
-		["chevron-large-left-to-line"] = "chevron-large-left-to-line",
-		["chevron-large-right"] = "chevron-large-right",
-		["chevron-large-right-to-line"] = "chevron-large-right-to-line",
-		["chevron-large-up"] = "chevron-large-up",
-		["chevron-large-up-to-line"] = "chevron-large-up-to-line",
-		["chevron-small-down"] = "chevron-small-down",
-		["chevron-small-down-to-line"] = "chevron-small-down-to-line",
-		["chevron-small-left"] = "chevron-small-left",
-		["chevron-small-left-to-line"] = "chevron-small-left-to-line",
-		["chevron-small-right"] = "chevron-small-right",
-		["chevron-small-right-to-line"] = "chevron-small-right-to-line",
-		["chevron-small-up"] = "chevron-small-up",
-		["chevron-small-up-to-line"] = "chevron-small-up-to-line",
-		["circle-check"] = "circle-check",
-		["circle-i"] = "circle-i",
-		["circle-minus"] = "circle-minus",
-		["circle-person"] = "circle-person",
-		["circle-person-three-horizontal-bars-wrapping-right"] = "circle-person-three-horizontal-bars-wrapping-right",
-		["circle-play"] = "circle-play",
-		["circle-plus"] = "circle-plus",
-		["circle-question"] = "circle-question",
-		["circle-slash"] = "circle-slash",
-		["circle-star"] = "circle-star",
-		["circle-three-dots-horizontal"] = "circle-three-dots-horizontal",
-		["circle-three-dots-vertical"] = "circle-three-dots-vertical",
-		["circle-x"] = "circle-x",
-		["clock"] = "clock",
-		["clock-dashed"] = "clock-dashed",
-		["clock-spin-reverse"] = "clock-spin-reverse",
-		["clock-spin-reverse-dashed"] = "clock-spin-reverse-dashed",
-		["clothes-hanger"] = "clothes-hanger",
-		["cloud"] = "cloud",
-		["cloud-arrow-down"] = "cloud-arrow-down",
-		["code"] = "code",
-		["compact-makeup-brush"] = "compact-makeup-brush",
-		["compass"] = "compass",
-		["controller-with-cog"] = "controller-with-cog",
-		["crop"] = "crop",
-		["crosshairs"] = "crosshairs",
-		["crosshairs-slash"] = "crosshairs-slash",
-		["cube-vertexes"] = "cube-vertexes",
-		["curved-rectangle-megaphone"] = "curved-rectangle-megaphone",
-		["diagonal-line-pattern"] = "diagonal-line-pattern",
-		["diagonal-line-pattern-sticker"] = "diagonal-line-pattern-sticker",
-		["diamond-simplified"] = "diamond-simplified",
-		["discord"] = "discord",
-		["disguise-nose-glasses"] = "disguise-nose-glasses",
-		["document-circle-slash"] = "document-circle-slash",
-		["document-list-heart"] = "document-list-heart",
-		["door-open-arrow-to-bottom-right"] = "door-open-arrow-to-bottom-right",
-		["dress"] = "dress",
-		["dual-arrows-horizontal"] = "dual-arrows-horizontal",
-		["dual-arrows-to-corners"] = "dual-arrows-to-corners",
-		["dual-arrows-vertical"] = "dual-arrows-vertical",
-		["envelope"] = "envelope",
-		["eraser"] = "eraser",
-		["eye"] = "eye",
-		["eye-slash"] = "eye-slash",
-		["eye-with-eyeliner"] = "eye-with-eyeliner",
-		["eyebrows"] = "eyebrows",
-		["eyelashes"] = "eyelashes",
-		["face-winking"] = "face-winking",
-		["facebook"] = "facebook",
-		["file-box"] = "file-box",
-		["fingerprint"] = "fingerprint",
-		["flag"] = "flag",
-		["flame"] = "flame",
-		["folder"] = "folder",
-		["fountain-pen-nib"] = "fountain-pen-nib",
-		["four-bars-horizontal-center-aligned"] = "four-bars-horizontal-center-aligned",
-		["four-bars-horizontal-chevron-left"] = "four-bars-horizontal-chevron-left",
-		["four-bars-horizontal-chevron-right"] = "four-bars-horizontal-chevron-right",
-		["four-bars-horizontal-justified-aligned"] = "four-bars-horizontal-justified-aligned",
-		["four-bars-horizontal-left-aligned"] = "four-bars-horizontal-left-aligned",
-		["four-bars-horizontal-right-aligned"] = "four-bars-horizontal-right-aligned",
-		["frame-bubble-slash"] = "frame-bubble-slash",
-		["frame-bubble-soundwave"] = "frame-bubble-soundwave",
-		["frame-camera"] = "frame-camera",
-		["frame-camera-center"] = "frame-camera-center",
-		["frame-collapsed"] = "frame-collapsed",
-		["frame-corners"] = "frame-corners",
-		["frame-expanded"] = "frame-expanded",
-		["frame-face"] = "frame-face",
-		["frame-person-torso"] = "frame-person-torso",
-		["frame-record"] = "frame-record",
-		["frame-single-bar-horizontal"] = "frame-single-bar-horizontal",
-		["frame-soundwave"] = "frame-soundwave",
-		["frame-video-camera"] = "frame-video-camera",
-		["gear"] = "gear",
-		["generic-dpad"] = "generic-dpad",
-		["gift-box"] = "gift-box",
-		["gift-card"] = "gift-card",
-		["glasses"] = "glasses",
-		["globe-detailed"] = "globe-detailed",
-		["globe-simplified"] = "globe-simplified",
-		["globe-simplipfied-speech-bubble"] = "globe-simplipfied-speech-bubble",
-		["grid"] = "grid",
-		["guilded"] = "guilded",
-		["hack-week"] = "hack-week",
-		["hammer-code"] = "hammer-code",
-		["hand-curved-arrow-left"] = "hand-curved-arrow-left",
-		["hand-dual-arrows"] = "hand-dual-arrows",
-		["hand-ellipse"] = "hand-ellipse",
-		["hand-half-ellipse"] = "hand-half-ellipse",
-		["hand-two-arrows-horizontal"] = "hand-two-arrows-horizontal",
-		["hashtag"] = "hashtag",
-		["hat-fedora"] = "hat-fedora",
-		["hat-toque"] = "hat-toque",
-		["head-blank"] = "head-blank",
-		["head-blush"] = "head-blush",
-		["head-female"] = "head-female",
-		["head-freckles"] = "head-freckles",
-		["head-lips"] = "head-lips",
-		["head-male"] = "head-male",
-		["headphones"] = "headphones",
-		["headphones-arrow-up"] = "headphones-arrow-up",
-		["headphones-arrow-up-lock"] = "headphones-arrow-up-lock",
-		["headphones-slash"] = "headphones-slash",
-		["headphones-x"] = "headphones-x",
-		["headphones-x-lock"] = "headphones-x-lock",
-		["heart"] = "heart",
-		["house"] = "house",
-		["image"] = "image",
-		["image-stacked"] = "image-stacked",
-		["instagram"] = "instagram",
-		["jacket"] = "jacket",
-		["key"] = "key",
-		["key-alt"] = "key-alt",
-		["key-apostrophe"] = "key-apostrophe",
-		["key-arrow-down"] = "key-arrow-down",
-		["key-arrow-right"] = "key-arrow-right",
-		["key-arrow-up"] = "key-arrow-up",
-		["key-asterisk"] = "key-asterisk",
-		["key-backspace"] = "key-backspace",
-		["key-caps-lock"] = "key-caps-lock",
-		["key-caret"] = "key-caret",
-		["key-comma"] = "key-comma",
-		["key-command"] = "key-command",
-		["key-control"] = "key-control",
-		["key-grave-accent"] = "key-grave-accent",
-		["key-period"] = "key-period",
-		["key-return"] = "key-return",
-		["key-shift"] = "key-shift",
-		["key-space"] = "key-space",
-		["key-tab"] = "key-tab",
-		["language-characters"] = "language-characters",
-		["leg-left"] = "leg-left",
-		["leg-right"] = "leg-right",
-		["lightning-bolt"] = "lightning-bolt",
-		["linkedin"] = "linkedin",
-		["lips"] = "lips",
-		["lipstick"] = "lipstick",
-		["list-bulleted"] = "list-bulleted",
-		["location-pin"] = "location-pin",
-		["location-pin-map"] = "location-pin-map",
-		["lock-closed"] = "lock-closed",
-		["lollipop"] = "lollipop",
-		["magnifying-glass"] = "magnifying-glass",
-		["magnifying-glass-minus"] = "magnifying-glass-minus",
-		["magnifying-glass-plus"] = "magnifying-glass-plus",
-		["mascara"] = "mascara",
-		["megaphone"] = "megaphone",
-		["memory-card"] = "memory-card",
-		["messenger"] = "messenger",
-		["microphone"] = "microphone",
-		["microphone-slash"] = "microphone-slash",
-		["microphone-text-box"] = "microphone-text-box",
-		["microphone-triangle-exclamation"] = "microphone-triangle-exclamation",
-		["minus"] = "minus",
-		["minus-small"] = "minus-small",
-		["mirror-standing"] = "mirror-standing",
-		["moments"] = "moments",
-		["moon"] = "moon",
-		["mouse-button-left"] = "mouse-button-left",
-		["mouse-button-right"] = "mouse-button-right",
-		["mouse-scrollwheel"] = "mouse-scrollwheel",
-		["music-note"] = "music-note",
-		["nebula"] = "nebula",
-		["necklace"] = "necklace",
-		["nine-dots-grid"] = "nine-dots-grid",
-		["ninja"] = "ninja",
-		["nose"] = "nose",
-		["page"] = "page",
-		["paint-brush"] = "paint-brush",
-		["paint-bucket"] = "paint-bucket",
-		["pants"] = "pants",
-		["pants-2d-text"] = "pants-2d-text",
-		["paper-airplane"] = "paper-airplane",
-		["parrot"] = "parrot",
-		["pause-large"] = "pause-large",
-		["pause-small"] = "pause-small",
-		["pencil"] = "pencil",
-		["pencil-square"] = "pencil-square",
-		["person"] = "person",
-		["person-arrow-from-bottom-right"] = "person-arrow-from-bottom-right",
-		["person-check"] = "person-check",
-		["person-circle-slash"] = "person-circle-slash",
-		["person-climbing"] = "person-climbing",
-		["person-clock"] = "person-clock",
-		["person-falling"] = "person-falling",
-		["person-graduate"] = "person-graduate",
-		["person-jumping"] = "person-jumping",
-		["person-magnifying-glass"] = "person-magnifying-glass",
-		["person-photo-camera"] = "person-photo-camera",
-		["person-play"] = "person-play",
-		["person-play-clock"] = "person-play-clock",
-		["person-plus"] = "person-plus",
-		["person-racing"] = "person-racing",
-		["person-running"] = "person-running",
-		["person-standing"] = "person-standing",
-		["person-standing-arrow-reverse"] = "person-standing-arrow-reverse",
-		["person-standing-dual-arrows-vertical"] = "person-standing-dual-arrows-vertical",
-		["person-standing-gear"] = "person-standing-gear",
-		["person-swimming"] = "person-swimming",
-		["person-teleport"] = "person-teleport",
-		["person-trash-can"] = "person-trash-can",
-		["person-walking"] = "person-walking",
-		["person-with-smaller-person"] = "person-with-smaller-person",
-		["phone"] = "phone",
-		["phone-down"] = "phone-down",
-		["phone-plus"] = "phone-plus",
-		["phone-volume"] = "phone-volume",
-		["phone-x"] = "phone-x",
-		["photo-camera"] = "photo-camera",
-		["photo-camera-face"] = "photo-camera-face",
-		["photo-camera-slash"] = "photo-camera-slash",
-		["picture-in-picture"] = "picture-in-picture",
-		["pig"] = "pig",
-		["pin"] = "pin",
-		["pin-slash"] = "pin-slash",
-		["play-large"] = "play-large",
-		["play-small"] = "play-small",
-		["plus-large"] = "plus-large",
-		["plus-small"] = "plus-small",
-		["premium"] = "premium",
-		["ps-circle"] = "ps-circle",
-		["ps-dpad-down"] = "ps-dpad-down",
-		["ps-dpad-left"] = "ps-dpad-left",
-		["ps-dpad-right"] = "ps-dpad-right",
-		["ps-dpad-up"] = "ps-dpad-up",
-		["ps-l1"] = "ps-l1",
-		["ps-l2"] = "ps-l2",
-		["ps-l3"] = "ps-l3",
-		["ps-r1"] = "ps-r1",
-		["ps-r2"] = "ps-r2",
-		["ps-r3"] = "ps-r3",
-		["ps-square"] = "ps-square",
-		["ps-stick-left"] = "ps-stick-left",
-		["ps-stick-right"] = "ps-stick-right",
-		["ps-triagle"] = "ps-triagle",
-		["ps-x"] = "ps-x",
-		["ps4-options"] = "ps4-options",
-		["ps4-share"] = "ps4-share",
-		["ps4-touchpad"] = "ps4-touchpad",
-		["ps5-options"] = "ps5-options",
-		["ps5-share"] = "ps5-share",
-		["ps5-touchpad"] = "ps5-touchpad",
-		["pumpkin"] = "pumpkin",
-		["purse"] = "purse",
-		["rectangle-list"] = "rectangle-list",
-		["rectangle-numbers-counting"] = "rectangle-numbers-counting",
-		["rectangle-person-with-three-horizontal-lines"] = "rectangle-person-with-three-horizontal-lines",
-		["robux"] = "robux",
-		["rosette-seven-point"] = "rosette-seven-point",
-		["rosette-ten-point"] = "rosette-ten-point",
-		["seven-point-rosette"] = "seven-point-rosette",
-		["shield-check"] = "shield-check",
-		["shield-lock"] = "shield-lock",
-		["shirt"] = "shirt",
-		["shirt-2d-text"] = "shirt-2d-text",
-		["shirt-pants"] = "shirt-pants",
-		["shoe-left"] = "shoe-left",
-		["shoe-right"] = "shoe-right",
-		["shopping-basket"] = "shopping-basket",
-		["shopping-basket-check"] = "shopping-basket-check",
-		["shopping-cart"] = "shopping-cart",
-		["shorts"] = "shorts",
-		["sidebar"] = "sidebar",
-		["signal-exclamation"] = "signal-exclamation",
-		["six-dots-two-column-grid"] = "six-dots-two-column-grid",
-		["skip-end-large"] = "skip-end-large",
-		["skip-end-small"] = "skip-end-small",
-		["skip-next-large"] = "skip-next-large",
-		["skip-next-small"] = "skip-next-small",
-		["skip-previous-large"] = "skip-previous-large",
-		["skip-previous-small"] = "skip-previous-small",
-		["skip-start-large"] = "skip-start-large",
-		["skip-start-small"] = "skip-start-small",
-		["smartphone-portrait"] = "smartphone-portrait",
-		["speaker"] = "speaker",
-		["speaker-slash"] = "speaker-slash",
-		["speaker-triangle-exclamation"] = "speaker-triangle-exclamation",
-		["speaker-x"] = "speaker-x",
-		["speech-bubble-align-center"] = "speech-bubble-align-center",
-		["speech-bubble-align-left"] = "speech-bubble-align-left",
-		["speech-bubble-exclamation"] = "speech-bubble-exclamation",
-		["speech-bubble-round"] = "speech-bubble-round",
-		["square-bone"] = "square-bone",
-		["square-books"] = "square-books",
-		["square-check"] = "square-check",
-		["square-code"] = "square-code",
-		["square-dashed-person-standing"] = "square-dashed-person-standing",
-		["square-dual-arrows-horizontal"] = "square-dual-arrows-horizontal",
-		["square-dual-arrows-to-corner"] = "square-dual-arrows-to-corner",
-		["square-face-sound"] = "square-face-sound",
-		["square-face-waving-hand"] = "square-face-waving-hand",
-		["square-face-winking"] = "square-face-winking",
-		["square-minus"] = "square-minus",
-		["square-person"] = "square-person",
-		["squares-grid-plus"] = "squares-grid-plus",
-		["squares-grid-qr"] = "squares-grid-qr",
-		["stacked-squares-arrow-down-left"] = "stacked-squares-arrow-down-left",
-		["stacked-squares-arrow-up-right"] = "stacked-squares-arrow-up-right",
-		["stacked-squares-plus"] = "stacked-squares-plus",
-		["star"] = "star",
-		["stop-large"] = "stop-large",
-		["stop-small"] = "stop-small",
-		["studio"] = "studio",
-		["sun"] = "sun",
-		["sweater"] = "sweater",
-		["sword"] = "sword",
-		["tag-sparkle"] = "tag-sparkle",
-		["teletype"] = "teletype",
-		["tencent-qq"] = "tencent-qq",
-		["text-b-bold"] = "text-b-bold",
-		["text-box-microphone"] = "text-box-microphone",
-		["text-h-subscript-1"] = "text-h-subscript-1",
-		["text-h-subscript-2"] = "text-h-subscript-2",
-		["text-h-subscript-3"] = "text-h-subscript-3",
-		["text-i-italic"] = "text-i-italic",
-		["text-s-strikethrough"] = "text-s-strikethrough",
-		["text-u-underline"] = "text-u-underline",
-		["text-uppercase-a-lowercase-a"] = "text-uppercase-a-lowercase-a",
-		["text-x-subscript-2"] = "text-x-subscript-2",
-		["text-x-superscript-2"] = "text-x-superscript-2",
-		["three-bars-horizontal"] = "three-bars-horizontal",
-		["three-bars-horizontal-chevron-left"] = "three-bars-horizontal-chevron-left",
-		["three-bars-horizontal-narrowing"] = "three-bars-horizontal-narrowing",
-		["three-bars-horizontal-triangles-vertical"] = "three-bars-horizontal-triangles-vertical",
-		["three-bars-vertical-triangles-horizontal"] = "three-bars-vertical-triangles-horizontal",
-		["three-chevrons-enlarging-down"] = "three-chevrons-enlarging-down",
-		["three-chevrons-enlarging-up"] = "three-chevrons-enlarging-up",
-		["three-dots-horizontal"] = "three-dots-horizontal",
-		["three-dots-vertical"] = "three-dots-vertical",
-		["three-horizontal-bars-wrapping-right"] = "three-horizontal-bars-wrapping-right",
-		["three-people"] = "three-people",
-		["three-ring-note"] = "three-ring-note",
-		["three-sliders-horizontal"] = "three-sliders-horizontal",
-		["three-stacked-squares-tilted"] = "three-stacked-squares-tilted",
-		["thumb-down"] = "thumb-down",
-		["thumb-up"] = "thumb-up",
-		["tik-tok"] = "tik-tok",
-		["tilt"] = "tilt",
-		["torso"] = "torso",
-		["trash-can"] = "trash-can",
-		["triangle-exclamation"] = "triangle-exclamation",
-		["trophy"] = "trophy",
-		["tshirt"] = "tshirt",
-		["tshirt-2d-text"] = "tshirt-2d-text",
-		["tshirt-dual-arrows"] = "tshirt-dual-arrows",
-		["twitch"] = "twitch",
-		["twitter"] = "twitter",
-		["two-arrows-down-and-up"] = "two-arrows-down-and-up",
-		["two-arrows-from-center"] = "two-arrows-from-center",
-		["two-arrows-left-right"] = "two-arrows-left-right",
-		["two-arrows-loop-clockwise"] = "two-arrows-loop-clockwise",
-		["two-arrows-loop-clockwise-1"] = "two-arrows-loop-clockwise-1",
-		["two-arrows-loop-clockwise-infinity"] = "two-arrows-loop-clockwise-infinity",
-		["two-arrows-spin-clockwise"] = "two-arrows-spin-clockwise",
-		["two-arrows-spin-clockwise-plus"] = "two-arrows-spin-clockwise-plus",
-		["two-arrows-switch-right"] = "two-arrows-switch-right",
-		["two-arrows-to-center"] = "two-arrows-to-center",
-		["two-folders"] = "two-folders",
-		["two-location-pins-connecting-arrow"] = "two-location-pins-connecting-arrow",
-		["two-makeup-brushes"] = "two-makeup-brushes",
-		["two-people"] = "two-people",
-		["two-people-speech-bubble"] = "two-people-speech-bubble",
-		["two-stacked-squares"] = "two-stacked-squares",
-		["two-switches-horizontal"] = "two-switches-horizontal",
-		["verified-backplate"] = "verified-backplate",
-		["verified-check"] = "verified-check",
-		["verified-mono"] = "verified-mono",
-		["video-camera"] = "video-camera",
-		["video-camera-arrow-to-bottom-left"] = "video-camera-arrow-to-bottom-left",
-		["video-camera-arrow-to-top-right"] = "video-camera-arrow-to-top-right",
-		["video-camera-slash"] = "video-camera-slash",
-		["video-camera-triangle-exclamation"] = "video-camera-triangle-exclamation",
-		["video-camera-x"] = "video-camera-x",
-		["wallet"] = "wallet",
-		["we-chat"] = "we-chat",
-		["whatsapp"] = "whatsapp",
-		["x"] = "x",
-		["x-small"] = "x-small",
-		["xbox-a"] = "xbox-a",
-		["xbox-a-pressed"] = "xbox-a-pressed",
-		["xbox-a-unpressed"] = "xbox-a-unpressed",
-		["xbox-b"] = "xbox-b",
-		["xbox-dpad"] = "xbox-dpad",
-		["xbox-dpad-down"] = "xbox-dpad-down",
-		["xbox-dpad-left"] = "xbox-dpad-left",
-		["xbox-dpad-right"] = "xbox-dpad-right",
-		["xbox-dpad-up"] = "xbox-dpad-up",
-		["xbox-lb"] = "xbox-lb",
-		["xbox-lt"] = "xbox-lt",
-		["xbox-menu"] = "xbox-menu",
-		["xbox-rb"] = "xbox-rb",
-		["xbox-rt"] = "xbox-rt",
-		["xbox-stick-left"] = "xbox-stick-left",
-		["xbox-stick-left-directional"] = "xbox-stick-left-directional",
-		["xbox-stick-left-horizontal"] = "xbox-stick-left-horizontal",
-		["xbox-stick-left-vertical"] = "xbox-stick-left-vertical",
-		["xbox-stick-right"] = "xbox-stick-right",
-		["xbox-stick-right-directional"] = "xbox-stick-right-directional",
-		["xbox-stick-right-horizontal"] = "xbox-stick-right-horizontal",
-		["xbox-stick-right-vertical"] = "xbox-stick-right-vertical",
-		["xbox-view"] = "xbox-view",
-		["xbox-x"] = "xbox-x",
-		["xbox-y"] = "xbox-y",
-		["xr-headset"] = "xr-headset",
-		["youtube"] = "youtube"
-	};
-end);
-
-Phobia.IsMouseOverFrame = LPH_NO_VIRTUALIZE(function(self , Frame)
-	if not Frame then
-		return;
-	end;
-
-	if Phobia.Global3DRenderMode then
-		if Frame.GuiState == Enum.GuiState.Hover or Frame.GuiState == Enum.GuiState.Press then
-			return true;
-		end;
-
-		return false;
-	end;
-
-	local AbsPos: Vector2, AbsSize: Vector2 = Frame.AbsolutePosition, Frame.AbsoluteSize;
-
-	if Mouse.X >= AbsPos.X and Mouse.X <= AbsPos.X + AbsSize.X and Mouse.Y >= AbsPos.Y and Mouse.Y <= AbsPos.Y + AbsSize.Y then
-		return true;
-	end;
-end);
-
--- Pure-Lua signal: the engine blocks Instance.new('BindableEvent') and any other
--- remote/bindable classes ("lua violation: blocked class ..."), so signals are
--- implemented in plain tables. Handlers run in isolated threads, matching the
--- fire-and-forget semantics of a BindableEvent.
-Phobia.CreateSignal = LPH_NO_VIRTUALIZE(function(self , DefaultValue)
-	local Handlers = {};
-	local bind = {
-		Value = DefaultValue,
-	};
-
-	function bind:GetValue()
-		return bind.Value;
-	end;
-
-	function bind:Fire(...)
-		for _ , Handler in pairs(Handlers) do
-			task.spawn(function(...)
-				pcall(Handler , ...);
-			end , ...);
-		end;
-	end;
-
-	function bind:SetValue(f)
-		bind.Value = f;
-
-		return bind:Fire(f);
-	end;
-
-	function bind:Connect(f)
-		local Connection = {
-			Connected = true,
-		};
-
-		function Connection:Disconnect()
-			Connection.Connected = false;
-			Handlers[Connection] = nil;
-		end;
-
-		Handlers[Connection] = f;
-
-		Phobia:AddSignal(Connection);
-
-		return Connection;
-	end;
-
-	return bind;
-end);
-
-Phobia.SetIconMode = LPH_NO_VIRTUALIZE(function(self , Label: TextLabel , Icon: string)
-	Phobia:ApplyIcon(Label , Icon , { });
-end);
-
-function Phobia:GetIconFont(icon: string)
-	return Enum.Font.Gotham;
-end;
-
-function Phobia:MoreThanHalfY(Value: number)
-	return (Phobia.ScreenGui.AbsoluteSize.Y / 2) < Value
-end;
-
-Phobia.IsStudio = RunService:IsStudio();
-Phobia.IsMobile = UserInputService.TouchEnabled;
-
-Phobia.CreateInput = LPH_NO_VIRTUALIZE(function(self , Frame , Callback)
-	local Button = Instance.new('ImageButton',Frame);
-
-	Button.ZIndex = Frame.ZIndex + 10;
-	Button.Size = UDim2.fromScale(1,1);
-	Button.BackgroundTransparency = 1;
-	Button.ImageTransparency = 1;
-	Button.Image = "";
-
-	if Callback then
-		local bth_signal = Button.MouseButton1Click:Connect(Callback);
-
-		return Button , bth_signal;
-	end;
-
-	return Button;
-end);
-
-Phobia.PlayAnimate = LPH_NO_VIRTUALIZE(function(Self , Info , Property)
-	if typeof(Self) == 'Instance' and Phobia.IconRecords[Self] then
-		return Phobia.Icons.Animate(Self , Info or TweenInfo.new(0.25) , Property);
-	end;
-
-	local Tween = TweenService:Create(Self , Info or TweenInfo.new(0.25) , Property);
-
-	Tween:Play();
-
-	return Tween;
-end);
-
-Phobia.Drag = LPH_NO_VIRTUALIZE(function(InputFrame: Frame, MoveFrame: Frame, Speed : number)
-	local dragToggle: boolean = false;
-	local dragStart: Vector3 = nil;
-	local startPos: UDim2 = nil;
-	local Tween = TweenInfo.new(Speed);
-
-	local updateInput = function(input)
-		local delta = input.Position - dragStart;
-		local position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X,
-			startPos.Y.Scale, startPos.Y.Offset + delta.Y);
-
-		if Phobia.Global3DRenderMode then
-			Phobia.PlayAnimate(MoveFrame,Tween,{
-				Position = UDim2.fromScale(0.5,0.5)
-			});
-		else
-			Phobia.PlayAnimate(MoveFrame,Tween,{
-				Position = position
-			});
-		end;
-	end;
-
-	Phobia:AddSignal(InputFrame.InputBegan:Connect(function(input)
-		if (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then 
-			dragToggle = true;
-			dragStart = input.Position;
-			startPos = MoveFrame.Position;
-
-			local input_end;
-			input_end = input.Changed:Connect(function()
-				if input.UserInputState == Enum.UserInputState.End then
-					dragToggle = false;
-
-					input_end:Disconnect();
-				end
+				image:Destroy()
 			end)
 		end
-	end));
+		return
+	end
+	pixels = nil
+	-- Tier 2/3 handled uniformly: the scanline renderer only needs the alpha plane.
+	pcall(function()
+		local enc = game:GetService("EncodingService")
+		local compressed = enc:Base64Decode(buffer.fromstring(sheetEncoded))
+		local rgba = enc:DecompressBuffer(compressed, Enum.CompressionAlgorithm.Zstd)
+		assert(buffer.len(rgba) == sheetWidth * sheetHeight * 4, "Invalid Phobia UI image data")
+		if #hues == 0 then
+			measureSpectrum()
+		end
+		alphaBuffer = alphaFromRGBA(rgba)
+	end)
+	if not alphaBuffer then
+		alphaBuffer = alphaFromEmbedded()
+	end
+end
 
-	Phobia:AddSignal(UserInputService.InputChanged:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
-			if dragToggle then
-				updateInput(input)
+-- Some published places cannot allocate EditableImages. In that case compute
+-- a reusable scanline mask from the same pixels at the on-screen icon size.
+local rowsCache = {}
+local function mask(name, rect, n)
+	local key = name .. "/" .. n
+	if rowsCache[key] then
+		return rowsCache[key]
+	end
+	local rows = {}
+	local x0, y0, w, h = table.unpack(rect)
+	for row = 0, n - 1 do
+		local y1, y2 =
+			math.floor(row * h / n), math.max(math.floor(row * h / n), math.floor((row + 1) * h / n) - 1)
+		local alpha = {}
+		for col = 0, n - 1 do
+			local x1, x2 =
+				math.floor(col * w / n), math.max(math.floor(col * w / n), math.floor((col + 1) * w / n) - 1)
+			local total = 0
+			for y = y1, y2 do
+				local base = (y + y0) * sheetWidth + x0
+				for x = x1, x2 do
+					total += buffer.readu8(alphaBuffer, base + x)
+				end
+			end
+			alpha[col + 1] = 1 - total / (255 * (x2 - x1 + 1) * (y2 - y1 + 1))
+		end
+		for start = 1, n, 18 do
+			local stop = math.min(n, start + 17)
+			local span = stop - start + 1
+			local points = { NumberSequenceKeypoint.new(0, alpha[start]) }
+			local used = false
+			for i = start, stop do
+				used = used or alpha[i] < 0.995
+				table.insert(points, NumberSequenceKeypoint.new((i - start + 0.5) / span, alpha[i]))
+			end
+			if used then
+				table.insert(points, NumberSequenceKeypoint.new(1, alpha[stop]))
+				table.insert(rows, {
+					Position = UDim2.fromScale((start - 1) / n, row / n),
+					Size = UDim2.fromScale(span / n, 1 / n),
+					Sequence = NumberSequence.new(points),
+				})
 			end
 		end
-	end));
-end);
-
-Phobia.Rounding = LPH_NO_VIRTUALIZE(function(num, numDecimalPlaces)
-	local mult = 10 ^ (numDecimalPlaces or 0);
-	return math.floor(num * mult + 0.5) / mult;
-end);
-
-Phobia.ProcessParams = LPH_NO_VIRTUALIZE(function(self , Params , Fixed)
-	Params = Params or {};
-
-	local k = Params or {};
-
-	for i,v in next , Fixed do
-		k[i] = Params[i] or v;
-	end;
-
-	TableClear(Fixed);
-
-	return k;
-end);
-
-Phobia.EnabledBlur = true;
-Phobia.BlurModuleParent = workspace.CurrentCamera;
-
-Phobia.GetCalculatePosition = LPH_NO_VIRTUALIZE(function(planePos, planeNormal, rayOrigin, rayDirection)
-	local n = planeNormal;
-	local d = rayDirection;
-	local v = rayOrigin - planePos;
-
-	local num = (n.x * v.x) + (n.y * v.y) + (n.z * v.z);
-	local den = (n.x * d.x) + (n.y * d.y) + (n.z * d.z);
-	local a = -num / den;
-
-	return rayOrigin + (a * rayDirection);
-end);
-
-Phobia.DummySignal = function(self)
-	local Dummy = {
-		Connected = true,
-	};
-
-	function Dummy:Disconnect()
-		Dummy.Connected = false;
-	end;
-
-	return Phobia:AddSignal(Dummy);
-end;
-
-Phobia.__CreateBlurModuleImpl = LPH_NO_VIRTUALIZE(function(self , Frame , Signal)
-	if not Phobia.EnabledBlur then
-		return Phobia:DummySignal();
-	end;
-
-	local Part = Instance.new('Part',Phobia.BlurModuleParent);
-	local DepthOfField = Instance.new('DepthOfFieldEffect',cloneref(game:GetService('Lighting')));
-	local BlockMesh = Instance.new("BlockMesh");
-
-	BlockMesh.Parent = Part;
-
-	Part.Material = Enum.Material.Glass;
-	Part.Transparency = 1;
-	Part.Reflectance = 1;
-	Part.CastShadow = false;
-	Part.Anchored = true;
-	Part.CanCollide = false;
-	Part.CanQuery = false;
-	Part.CollisionGroup = Phobia.RandomString();
-	Part.Size = Vector3.new(1, 1, 1) * 0.01;
-	Part.Color = Color3.fromRGB(0,0,0);
-
-	DepthOfField.Enabled = true;
-	DepthOfField.FarIntensity = 0;
-	DepthOfField.FocusDistance = 0;
-	DepthOfField.InFocusRadius = 1000;
-	DepthOfField.NearIntensity = 1;
-	DepthOfField.Name = Phobia.RandomString();
-
-	Part.Name = Phobia.RandomString();
-
-	local disconnect;
-
-	local UpdateFunction = function()
-		local IsWindowActive = Signal:GetValue();
-
-		if IsWindowActive and not Phobia.Global3DRenderMode then
-
-			Phobia.PlayAnimate(DepthOfField,TweenInfo.new(0.1),{
-				NearIntensity = 1
-			})
-
-			Phobia.PlayAnimate(Part,TweenInfo.new(0.1),{
-				Transparency = 0.97,
-				Size = Vector3.new(1, 1, 1) * 0.01;
-			})
-
-			Part.Parent = Phobia.BlurModuleParent;
-		else
-			Phobia.PlayAnimate(DepthOfField,TweenInfo.new(0.1),{
-				NearIntensity = 0
-			})
-
-			Phobia.PlayAnimate(Part,TweenInfo.new(0.1),{
-				Size = Vector3.zero,
-				Transparency = 1.5,
-			})
-
-			Part.Parent = nil;
-
-			return false;
-		end;
-
-		if IsWindowActive then
-			local corner0 = Frame.AbsolutePosition;
-			local corner1 = corner0 + Frame.AbsoluteSize;
-
-			local ray0 = CurrentCamera.ScreenPointToRay(CurrentCamera,corner0.X, corner0.Y, 1);
-			local ray1 = CurrentCamera.ScreenPointToRay(CurrentCamera,corner1.X, corner1.Y, 1);
-
-			local planeOrigin = CurrentCamera.CFrame.Position + CurrentCamera.CFrame.LookVector * (0.05 - CurrentCamera.NearPlaneZ);
-
-			local planeNormal = CurrentCamera.CFrame.LookVector;
-
-			local pos0 = Phobia.GetCalculatePosition(planeOrigin, planeNormal, ray0.Origin, ray0.Direction);
-			local pos1 = Phobia.GetCalculatePosition(planeOrigin, planeNormal, ray1.Origin, ray1.Direction);
-
-			pos0 = CurrentCamera.CFrame:PointToObjectSpace(pos0);
-			pos1 = CurrentCamera.CFrame:PointToObjectSpace(pos1);
-
-			local size   = pos1 - pos0;
-			local center = (pos0 + pos1) / 2;
-
-			BlockMesh.Offset = center
-			BlockMesh.Scale  = size / 0.0101;
-			Part.CFrame = CurrentCamera.CFrame;
-		end;
-	end;
-
-	local rbxsignal = Phobia:AddSignal(CurrentCamera:GetPropertyChangedSignal('CFrame'):Connect(UpdateFunction))
-	local loopThread = Phobia:AddSignal(UserInputService.InputChanged:Connect(function(Input)
-		if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.MouseMovement or Input.UserInputType == Enum.UserInputType.Touch then
-			pcall(UpdateFunction);
-		end;
-	end));
-
-	local THREAD = task.spawn(function()
-		while true do task.wait(0.1)
-			pcall(UpdateFunction);
-		end;
-	end);
-
-	disconnect = function()
-		rbxsignal:Disconnect();
-		loopThread:Disconnect();
-		task.cancel(THREAD);
-		Part:Destroy();
-		DepthOfField:Destroy();
-	end;
-
-	Frame.Destroying:Connect(disconnect);
-
-	return rbxsignal;
-end);
-
-Phobia.CreateBlurModule = LPH_NO_VIRTUALIZE(function(self , Frame , Signal)
-	local __ok , __result = pcall(Phobia.__CreateBlurModuleImpl , self , Frame , Signal);
-
-	if not __ok then
-		warn('[Phobia] blur module disabled: ' .. tostring(__result));
-
-		return Phobia:DummySignal();
-	end;
-
-	return __result;
-end);
-
-local EmptyFunction = function() end;
-
-function Phobia:RollingEffect(parent)
-	local UIGradient = Instance.new("UIGradient")
-
-	UIGradient.Transparency = NumberSequence.new{NumberSequenceKeypoint.new(0.00, 0.4), NumberSequenceKeypoint.new(1.00, 0.00)}
-	UIGradient.Parent = parent
-
-	return UIGradient;
-end;
-
-function Phobia:CreateShadow(parent , RollingEffect)
-	local Shadow = {};
-
-	local UIShadowSafe85 = Instance.new("UIStroke")
-	local UIShadowSafe65 = Instance.new("UIStroke")
-	local UIShadowSafe50 = Instance.new("UIStroke")
-	local UIShadowSafe45 = Instance.new("UIStroke")
-
-	UIShadowSafe85.Thickness = 6.000
-	UIShadowSafe85.Transparency = 1
-	UIShadowSafe85.Parent = parent
-
-	UIShadowSafe65.Thickness = 5.000
-	UIShadowSafe65.Transparency = 1
-	UIShadowSafe65.Parent = parent
-
-	UIShadowSafe50.Thickness = 4.000
-	UIShadowSafe50.Transparency = 1
-	UIShadowSafe50.Parent = parent
-
-	UIShadowSafe45.Thickness = 3.000
-	UIShadowSafe45.Transparency = 1
-	UIShadowSafe45.Parent = parent
-
-	local RollingEffectThread;
-	local r1,r2,r3,r4;
-
-	if RollingEffect then
-		r1 = Phobia:RollingEffect(UIShadowSafe85);
-		r2 = Phobia:RollingEffect(UIShadowSafe65);
-		r3 = Phobia:RollingEffect(UIShadowSafe50);
-		r4 = Phobia:RollingEffect(UIShadowSafe45);
-	end;
-
-	Shadow.Render = LPH_NO_VIRTUALIZE(function(self , value)
-		if RollingEffectThread then
-			task.cancel(RollingEffectThread);
-			RollingEffectThread = nil;
-		end;
-
-		if value then
-			Phobia.PlayAnimate(UIShadowSafe85 , SlowyTween , {
-				Transparency = 0.900
-			})
-
-			Phobia.PlayAnimate(UIShadowSafe65 , SlowyTween , {
-				Transparency = 0.900
-			})
-
-			Phobia.PlayAnimate(UIShadowSafe50 , SlowyTween , {
-				Transparency = 0.900
-			})
-
-			Phobia.PlayAnimate(UIShadowSafe45 , SlowyTween , {
-				Transparency = 0.900
-			})
-
-			if RollingEffect then
-				RollingEffectThread = task.spawn(function()
-					local level = 20;
-					while true do task.wait(0.025)
-						Phobia.PlayAnimate(r1 , SlowyTween , {
-							Rotation = r1.Rotation + level
-						});
-
-						Phobia.PlayAnimate(r2 , SlowyTween , {
-							Rotation = r2.Rotation + level
-						});
-
-						Phobia.PlayAnimate(r3 , SlowyTween , {
-							Rotation = r3.Rotation + level
-						});
-
-						Phobia.PlayAnimate(r4 , SlowyTween , {
-							Rotation = r4.Rotation + level
-						});
-					end;
-				end);
-			end;
-		else
-			Phobia.PlayAnimate(UIShadowSafe85 , SlowyTween , {
-				Transparency = 1
-			})
-
-			Phobia.PlayAnimate(UIShadowSafe65 , SlowyTween , {
-				Transparency = 1
-			})
-
-			Phobia.PlayAnimate(UIShadowSafe50 , SlowyTween , {
-				Transparency = 1
-			})
-
-			Phobia.PlayAnimate(UIShadowSafe45 , SlowyTween , {
-				Transparency = 1
-			})
-		end;
-	end);
-
-	return Shadow;
-end;
-
-function Phobia:CreateOptionWindow(Frame: Frame , Zindex)
-	Zindex = Zindex or 9;
-
-	local Window = {
-		Signal = Phobia:CreateSignal(false),
-	};
-
-	local OptionHandler = Instance.new("Frame")
-	local UICorner = Instance.new("UICorner")
-	local UIListLayout = Instance.new("UIListLayout")
-	local UIStroke = Instance.new("UIStroke")
-	local shadow = Phobia:CreateShadow(OptionHandler);
-
-	OptionHandler.Name = Phobia.RandomString();
-	OptionHandler.Parent = Phobia.ScreenGui
-	OptionHandler.AnchorPoint = Vector2.new(0, 0)
-	OptionHandler.BackgroundColor3 = Color3.fromRGB(20, 22, 27)
-	OptionHandler.BackgroundTransparency = 0.035
-	OptionHandler.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	OptionHandler.BorderSizePixel = 0
-	OptionHandler.ClipsDescendants = true
-	OptionHandler.Position = UDim2.new(255,255,255,255)
-	OptionHandler.Size = UDim2.new(0, 220, 0, 75)
-	OptionHandler.ZIndex = Zindex + 9
-
-	UICorner.CornerRadius = UDim.new(0, 10)
-	UICorner.Parent = OptionHandler
-
-	UIListLayout.Parent = OptionHandler
-	UIListLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-	UIListLayout.SortOrder = Enum.SortOrder.LayoutOrder
-
-	UIStroke.Transparency = 0.650
-	UIStroke.Color = Color3.fromRGB(45, 48, 58)
-	UIStroke.Parent = OptionHandler
-
-	Phobia:AddSignal(UIListLayout:GetPropertyChangedSignal('AbsoluteContentSize'):Connect(LPH_NO_VIRTUALIZE(function()
-		Phobia.PlayAnimate(OptionHandler , SlowyTween , {
-			Size = UDim2.new(0, 220, 0, UIListLayout.AbsoluteContentSize.Y - 1)
-		})
-	end)));
-
-	Phobia:AddSignal(OptionHandler:GetPropertyChangedSignal('BackgroundTransparency'):Connect(LPH_NO_VIRTUALIZE(function()
-		if OptionHandler.BackgroundTransparency > 0.9 then
-			OptionHandler.Visible = false;
-			UIListLayout.Parent = nil;
-			OptionHandler.Parent = nil;
-		else
-			OptionHandler.Visible = true;
-			UIListLayout.Parent = OptionHandler
-
-			if Phobia.Global3DRenderMode then
-				OptionHandler.Parent = Phobia.GlobalSurfaceGui;
-			else
-				OptionHandler.Parent = Phobia.ScreenGui;
-			end;
+	end
+	rowsCache[key] = rows
+	return rows
+end
+
+local function releaseSheet()
+	if windows ~= 0 then
+		return
+	end
+	if sheetImage then
+		pcall(function()
+			sheetImage:Destroy()
+		end)
+	end
+	pixels, sheetImage, spriteContent, alphaBuffer = nil, nil, nil, nil
+	table.clear(rowsCache)
+end
+
+local colored =
+	{ Discord = rgb(92, 107, 192), Error = rgb(215, 40, 40), Success = rgb(62, 173, 73), Hue = white }
+local function icon(parent, name, x, y, size, color)
+	local rect = spriteRects[name]
+	if rect then
+		prepareSheet()
+		local w, h = size, size
+		if name == "Gear" then
+			h = size * 30 / 32
 		end
-	end)));
-
-	local FollowingThread;
-	local SetPosition = LPH_NO_VIRTUALIZE(function()
-		if Phobia:MoreThanHalfY(Frame.AbsolutePosition.Y + 65) then
-			OptionHandler.AnchorPoint = Vector2.new(0,1)
-		else
-			OptionHandler.AnchorPoint = Vector2.new(0,0)
-		end;
-
-		OptionHandler.Position = UDim2.fromOffset(Frame.AbsolutePosition.X + 18 , Frame.AbsolutePosition.Y + 65);
-	end);
-
-	Window.SetRender = LPH_NO_VIRTUALIZE(function(value)
-		if FollowingThread then
-			task.cancel(FollowingThread);
-			FollowingThread = nil;
-		end;
-
-		if value then
-			SetPosition();
-
-			Phobia.PlayAnimate(OptionHandler , SlowyTween , {
-				BackgroundTransparency = 0.035
-			})
-
-			Phobia.PlayAnimate(UIStroke , SlowyTween , {
-				Transparency = 0.650
-			})
-
-			shadow:Render(true);
-
-			if Phobia.Global3DRenderMode then
-				OptionHandler.Parent = Phobia.GlobalSurfaceGui;
-			else
-				OptionHandler.Parent = Phobia.ScreenGui;
-			end;
-
-			FollowingThread = task.spawn(function()
-				while true do task.wait()
-					SetPosition();
-				end
-			end)
-		else
-			Phobia.PlayAnimate(OptionHandler , SlowyTween , {
-				BackgroundTransparency = 1
-			})
-
-			Phobia.PlayAnimate(UIStroke , SlowyTween , {
-				Transparency = 1
-			})
-
-			shadow:Render(false);
-		end;
-	end);
-
-	Window.SetRender(false);
-	Window.Signal:Connect(Window.SetRender)
-
-	local Payback = Phobia:RegisiterItem(OptionHandler , Window.Signal);
-
-	Payback.Winbdow = Window;
-	Payback.Root = OptionHandler;
-	Payback.Signal = Window.Signal;
-
-	return Payback;
-end;
-
-function Phobia:CreateColorPicker(HandleFrame: Frame)
-	local ZIndex = HandleFrame.ZIndex;
-
-	local ColorPickerLib = {};
-
-	local ColorPickerHandler = Instance.new("Frame")
-	local UICorner = Instance.new("UICorner")
-	local UIStroke = Instance.new("UIStroke")
-	local SaViMap = Instance.new("ImageLabel")
-	local UICorner_2 = Instance.new("UICorner")
-	local ColorZoneSelection = Instance.new("Frame")
-	local UICorner_3 = Instance.new("UICorner")
-	local UIStroke_2 = Instance.new("UIStroke")
-	local ColorMap = Instance.new("Frame")
-	local UIGradient = Instance.new("UIGradient")
-	local UICorner_4 = Instance.new("UICorner")
-	local ColorMapSelection = Instance.new("Frame")
-	local UIStroke_3 = Instance.new("UIStroke")
-	local UICorner_5 = Instance.new("UICorner")
-	local RGBLabel = Instance.new("TextLabel")
-	local UICorner_6 = Instance.new("UICorner")
-	local Shadow = Phobia:CreateShadow(ColorPickerHandler);
-
-	ColorPickerHandler.Name = Phobia.RandomString();
-	ColorPickerHandler.Parent = Phobia.ScreenGui
-	ColorPickerHandler.AnchorPoint = Vector2.new(0, 0)
-	ColorPickerHandler.BackgroundColor3 = Color3.fromRGB(20, 22, 27)
-	ColorPickerHandler.BackgroundTransparency = 0.035
-	ColorPickerHandler.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	ColorPickerHandler.BorderSizePixel = 0
-	ColorPickerHandler.ClipsDescendants = true
-	ColorPickerHandler.Position = UDim2.new(255, 0, 255, 20)
-	ColorPickerHandler.Size = UDim2.new(0, 200, 0, 240)
-	ColorPickerHandler.ZIndex = ZIndex + 125
-
-	Phobia:AddSignal(ColorPickerHandler:GetPropertyChangedSignal('BackgroundTransparency'):Connect(LPH_NO_VIRTUALIZE(function()
-		if ColorPickerHandler.BackgroundTransparency > 0.9 then
-			ColorPickerHandler.Visible = false;
-			ColorPickerHandler.Parent = nil
-		else
-			ColorPickerHandler.Visible = true;
-
-			if Phobia.Global3DRenderMode then
-				ColorPickerHandler.Parent = Phobia.GlobalSurfaceGui;
-			else
-				ColorPickerHandler.Parent = Phobia.ScreenGui;
-			end;
-		end;
-	end)));
-
-	UICorner.CornerRadius = UDim.new(0, 10)
-	UICorner.Parent = ColorPickerHandler
-
-	UIStroke.Transparency = 0.650
-	UIStroke.Color = Color3.fromRGB(45, 48, 58)
-	UIStroke.Parent = ColorPickerHandler
-
-	SaViMap.Name = Phobia.RandomString();
-	SaViMap.Parent = ColorPickerHandler
-	SaViMap.AnchorPoint = Vector2.new(0.5, 0)
-	SaViMap.BackgroundColor3 = Color3.fromRGB(255, 0, 4)
-	SaViMap.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	SaViMap.BorderSizePixel = 0
-	SaViMap.Position = UDim2.new(0.5, 0, 0, 5)
-	SaViMap.Size = UDim2.new(0, 185, 0, 185)
-	SaViMap.ZIndex = ZIndex + 126
-	SaViMap.Image = "" -- saturation/value map is drawn with gradients (no external assets)
-
-	local SatOverlay = Instance.new("Frame")
-	SatOverlay.Name = Phobia.RandomString();
-	SatOverlay.Parent = SaViMap
-	SatOverlay.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-	SatOverlay.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	SatOverlay.BorderSizePixel = 0
-	SatOverlay.Size = UDim2.fromScale(1, 1)
-	SatOverlay.ZIndex = SaViMap.ZIndex
-
-	local SatGradient = Instance.new("UIGradient")
-	SatGradient.Color = ColorSequence.new(Color3.fromRGB(255, 255, 255), Color3.fromRGB(255, 255, 255))
-	SatGradient.Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 0), NumberSequenceKeypoint.new(1, 1)})
-	SatGradient.Parent = SatOverlay
-
-	local ValOverlay = Instance.new("Frame")
-	ValOverlay.Name = Phobia.RandomString();
-	ValOverlay.Parent = SatOverlay
-	ValOverlay.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
-	ValOverlay.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	ValOverlay.BorderSizePixel = 0
-	ValOverlay.Size = UDim2.fromScale(1, 1)
-	ValOverlay.ZIndex = SaViMap.ZIndex
-
-	local ValGradient = Instance.new("UIGradient")
-	ValGradient.Color = ColorSequence.new(Color3.fromRGB(0, 0, 0), Color3.fromRGB(0, 0, 0))
-	ValGradient.Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(1, 0)})
-	ValGradient.Rotation = 90
-	ValGradient.Parent = ValOverlay
-
-	UICorner_2.CornerRadius = UDim.new(0, 5)
-	UICorner_2.Parent = SaViMap
-
-	ColorZoneSelection.Name = Phobia.RandomString();
-	ColorZoneSelection.Parent = SaViMap
-	ColorZoneSelection.AnchorPoint = Vector2.new(0.5, 0.5)
-	ColorZoneSelection.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-	ColorZoneSelection.BackgroundTransparency = 1.000
-	ColorZoneSelection.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	ColorZoneSelection.BorderSizePixel = 0
-	ColorZoneSelection.Position = UDim2.new(0.5, 0, 0.5, 0)
-	ColorZoneSelection.Size = UDim2.new(0, 10, 0, 10)
-	ColorZoneSelection.ZIndex = ZIndex + 127
-
-	UICorner_3.CornerRadius = UDim.new(1, 0)
-	UICorner_3.Parent = ColorZoneSelection
-
-	UIStroke_2.Color = Color3.fromRGB(255, 255, 255)
-	UIStroke_2.Parent = ColorZoneSelection
-
-	ColorMap.Name = Phobia.RandomString();
-	ColorMap.Parent = ColorPickerHandler
-	ColorMap.AnchorPoint = Vector2.new(0.5, 0)
-	ColorMap.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-	ColorMap.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	ColorMap.BorderSizePixel = 0
-	ColorMap.Position = UDim2.new(0.5, 0, 0, 200)
-	ColorMap.Size = UDim2.new(1, -15, 0, 10)
-	ColorMap.ZIndex = ZIndex + 126
-
-	UIGradient.Color = ColorSequence.new{ColorSequenceKeypoint.new(0.00, Color3.fromRGB(255, 0, 0)), ColorSequenceKeypoint.new(0.10, Color3.fromRGB(255, 153, 0)), ColorSequenceKeypoint.new(0.20, Color3.fromRGB(203, 255, 0)), ColorSequenceKeypoint.new(0.30, Color3.fromRGB(50, 255, 0)), ColorSequenceKeypoint.new(0.40, Color3.fromRGB(0, 255, 102)), ColorSequenceKeypoint.new(0.50, Color3.fromRGB(0, 255, 255)), ColorSequenceKeypoint.new(0.60, Color3.fromRGB(0, 101, 255)), ColorSequenceKeypoint.new(0.70, Color3.fromRGB(50, 0, 255)), ColorSequenceKeypoint.new(0.80, Color3.fromRGB(204, 0, 255)), ColorSequenceKeypoint.new(0.90, Color3.fromRGB(255, 0, 153)), ColorSequenceKeypoint.new(1.00, Color3.fromRGB(255, 0, 0))}
-	UIGradient.Parent = ColorMap
-
-	UICorner_4.CornerRadius = UDim.new(0, 3)
-	UICorner_4.Parent = ColorMap
-
-	ColorMapSelection.Name = Phobia.RandomString();
-	ColorMapSelection.Parent = ColorMap
-	ColorMapSelection.AnchorPoint = Vector2.new(0.5, 0.5)
-	ColorMapSelection.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-	ColorMapSelection.BackgroundTransparency = 1.000
-	ColorMapSelection.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	ColorMapSelection.BorderSizePixel = 0
-	ColorMapSelection.Position = UDim2.new(0, 0, 0.5, 0)
-	ColorMapSelection.Size = UDim2.new(0, 5, 1, 0)
-	ColorMapSelection.ZIndex = ZIndex + 126
-
-	UIStroke_3.Thickness = 2.000
-	UIStroke_3.Color = Color3.fromRGB(255, 255, 255)
-	UIStroke_3.Parent = ColorMapSelection
-
-	UICorner_5.CornerRadius = UDim.new(0, 3)
-	UICorner_5.Parent = ColorMapSelection
-
-	RGBLabel.Name = Phobia.RandomString();
-	RGBLabel.Parent = ColorPickerHandler
-	RGBLabel.BackgroundColor3 = Color3.fromRGB(26, 28, 36)
-	RGBLabel.BackgroundTransparency = 0.750
-	RGBLabel.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	RGBLabel.BorderSizePixel = 0
-	RGBLabel.Position = UDim2.new(0, 10, 0, 217)
-	RGBLabel.Size = UDim2.new(1, -20, 0, 15)
-	RGBLabel.ZIndex = ZIndex + 127
-	RGBLabel.Font = Enum.Font.GothamMedium
-	RGBLabel.Text = "#FFFFFF"
-	RGBLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
-	RGBLabel.TextSize = 12.000
-	RGBLabel.TextTransparency = 0.400
-	RGBLabel.TextXAlignment = Enum.TextXAlignment.Left
-
-	UICorner_6.CornerRadius = UDim.new(0, 4)
-	UICorner_6.Parent = RGBLabel
-
-	ColorPickerLib.SetRender = LPH_NO_VIRTUALIZE(function(value)
-		if value then
-			ColorPickerHandler.Position = UDim2.new(0,HandleFrame.AbsolutePosition.X + 20 , 0 ,HandleFrame.AbsolutePosition.Y + 75);
-
-			Phobia.PlayAnimate(ColorPickerHandler,SlowyTween , {
-				BackgroundTransparency = 0.035
-			})
-
-			Phobia.PlayAnimate(UIStroke,SlowyTween , {
-				Transparency = 0.650
-			})
-
-			Phobia.PlayAnimate(SaViMap,SlowyTween , {
-				BackgroundTransparency = 0
-			})
-
-			Phobia.PlayAnimate(SatOverlay,SlowyTween , {
-				BackgroundTransparency = 0
-			})
-
-			Phobia.PlayAnimate(ValOverlay,SlowyTween , {
-				BackgroundTransparency = 0
-			})
-
-			Phobia.PlayAnimate(UIStroke_2,SlowyTween , {
-				Transparency = 0
-			})
-
-			Phobia.PlayAnimate(ColorMap,SlowyTween , {
-				BackgroundTransparency = 0
-			})
-
-			Phobia.PlayAnimate(UIStroke_3,SlowyTween , {
-				Transparency = 0
-			})
-
-			Phobia.PlayAnimate(RGBLabel,SlowyTween , {
-				BackgroundTransparency = 0.750,
-				TextTransparency = 0.400
-			})
-
-			Shadow:Render(true)
-		else
-			Phobia.PlayAnimate(ColorPickerHandler,SlowyTween , {
-				BackgroundTransparency = 1
-			})
-
-			Phobia.PlayAnimate(UIStroke,SlowyTween , {
-				Transparency = 1
-			})
-
-			Phobia.PlayAnimate(SaViMap,SlowyTween , {
-				BackgroundTransparency = 1
-			})
-
-			Phobia.PlayAnimate(SatOverlay,SlowyTween , {
-				BackgroundTransparency = 1
-			})
-
-			Phobia.PlayAnimate(ValOverlay,SlowyTween , {
-				BackgroundTransparency = 1
-			})
-
-			Phobia.PlayAnimate(UIStroke_2,SlowyTween , {
-				Transparency = 1
-			})
-
-			Phobia.PlayAnimate(ColorMap,SlowyTween , {
-				BackgroundTransparency = 1
-			})
-
-			Phobia.PlayAnimate(UIStroke_3,SlowyTween , {
-				Transparency = 1
-			})
-
-			Phobia.PlayAnimate(RGBLabel,SlowyTween , {
+		if name == "Hue" then
+			h = size * 71 / 500
+		end
+		if spriteContent then
+			return new("ImageLabel", parent, {
+				Name = name,
+				Position = px(x, y + (if name == "Gear" then (size - h) / 2 else 0)),
+				Size = px(w, h),
 				BackgroundTransparency = 1,
-				TextTransparency = 1
+				BorderSizePixel = 0,
+				ImageContent = spriteContent,
+				ImageColor3 = color or (if colored[name] then white else gray),
+				ImageRectOffset = Vector2.new(rect[1], rect[2]),
+				ImageRectSize = Vector2.new(rect[3], rect[4]),
 			})
-
-			Shadow:Render(false)
-		end;
-	end);
-
-	ColorPickerLib.SetRender(false);
-	ColorPickerLib.Root = ColorPickerHandler;
-	ColorPickerLib.H = 1;
-	ColorPickerLib.S = 1;
-	ColorPickerLib.V = 1;
-	ColorPickerLib.Callback = EmptyFunction;
-
-	function ColorPickerLib:Update()
-		local RealColor = Color3.fromHSV(ColorPickerLib.H , ColorPickerLib.S , ColorPickerLib.V);
-
-		Phobia.PlayAnimate(ColorZoneSelection,ManualTween,{
-			Position = UDim2.fromScale(ColorPickerLib.S , 1 - ColorPickerLib.V)
-		});
-
-		Phobia.PlayAnimate(SaViMap,ManualTween,{
-			BackgroundColor3 = Color3.fromHSV(ColorPickerLib.H , 1 , 1)
-		});
-
-		Phobia.PlayAnimate(ColorMapSelection,ManualTween,{
-			Position = UDim2.fromScale(ColorPickerLib.H,0.5)
-		});
-
-		RGBLabel.Text = "#"..RealColor:ToHex();
-
-		ColorPickerLib.Callback(RealColor);
-	end;
-
-	function ColorPickerLib:SetValue(Color)
-		if typeof(Color) == 'string' then
-			Color = Color3.fromHex(string.gsub(Color , '#' , ''));
-		end;
-
-		local H , S , V = Color:ToHSV();
-
-		ColorPickerLib.H = H;
-		ColorPickerLib.S = S;
-		ColorPickerLib.V = V;
-
-		ColorPickerLib:Update();
-	end;
-
-	ColorPickerLib.IsHold = false;
-
-	Phobia:AddSignal(ColorPickerHandler.InputBegan:Connect(function(Input)
-		if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
-			ColorPickerLib.IsHold = true;
-		end;
-	end));
-
-	Phobia:AddSignal(ColorPickerHandler.InputEnded:Connect(function(Input)
-		if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
-			ColorPickerLib.IsHold = false;
-		end;
-	end));
-
-	Phobia:AddSignal(ColorMap.InputBegan:Connect(LPH_NO_VIRTUALIZE(function(Input)
-		if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
-			ColorPickerLib.IsHold = true;
-
-			while (UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) or ColorPickerLib.IsHold) do task.wait()
-				local ColorY = ColorMap.AbsolutePosition.X
-				local ColorYM = ColorY + ColorMap.AbsoluteSize.X;
-				local Value = math.clamp(Mouse.X, ColorY, ColorYM)
-				local Code = ((Value - ColorY) / (ColorYM - ColorY));
-
-				ColorPickerLib.H = Code;
-				ColorPickerLib:Update();
-			end;
-		end;
-	end)));
-
-	Phobia:AddSignal(SaViMap.InputBegan:Connect(LPH_NO_VIRTUALIZE(function(Input)
-		if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
-			ColorPickerLib.IsHold = true;
-
-			while (UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) or ColorPickerLib.IsHold) do task.wait();
-				local PosX = SaViMap.AbsolutePosition.X;
-				local ScaleX = PosX + SaViMap.AbsoluteSize.X;
-				local Value, PosY = math.clamp(Mouse.X, PosX, ScaleX), SaViMap.AbsolutePosition.Y;
-				local ScaleY = PosY + SaViMap.AbsoluteSize.Y;
-				local Vals = math.clamp(Mouse.Y, PosY, ScaleY);
-
-				ColorPickerLib.S = (Value - PosX) / (ScaleX - PosX);
-				ColorPickerLib.V = (1 - ((Vals - PosY) / (ScaleY - PosY)));
-				ColorPickerLib:Update();
+		end
+		local root = panel(parent, name, x, y, w, h)
+		if name == "Hue" then
+			local stops = {}
+			for i = 0, 16 do
+				table.insert(stops, ColorSequenceKeypoint.new(i / 16, Color3.fromHSV(hueAt(i / 16), 1, 1)))
+			end
+			root.BackgroundTransparency = 0
+			new("UIGradient", root, { Color = ColorSequence.new(stops) })
+		else
+			local ink = colored[name] or color or gray
+			for _, r in mask(name, rect, math.clamp(MathRound(size), 10, 54)) do
+				local strip = new("Frame", root, {
+					Name = "Strip",
+					BorderSizePixel = 0,
+					Position = r.Position,
+					Size = r.Size,
+					BackgroundColor3 = ink,
+				})
+				new("UIGradient", strip, { Transparency = r.Sequence })
 			end
 		end
-	end)));
-
-	return ColorPickerLib;
-end;
-
-Phobia.KeyEnum = {
-	One = '1',
-	Two = '2',
-	Three = '3',
-	Four = '4',
-	Five = '5',
-	Six = '6',
-	Seven = '7',
-	Eight = '8',
-	Nine = '9',
-	Zero = '0',
-	['Minus'] = "-",
-	['Plus'] = "+",
-	BackSlash = "\\",
-	Slash = "/",
-	Period = '.',
-	Semicolon = ';',
-	Colon = ":",
-	LeftControl = "LCtrl",
-	RightControl = "RCtrl",
-	LeftShift = "LShift",
-	RightShift = "RShift",
-	Return = "Enter",
-	LeftBracket = "[",
-	RightBracket = "]",
-	Quote = "'",
-	Comma = ",",
-	Equals = "=",
-	LeftSuper = "Super",
-	RightSuper = "Super",
-	LeftAlt = "LAlt",
-	RightAlt = "RAlt",
-	Escape = "Esc",
-};
-
-Phobia.EnumReverse = {};
-
-for i,v in next , Phobia.KeyEnum do
-	Phobia.EnumReverse[v] = i;
-end;
-
-function Phobia:KeyCodeToStr(K: Enum.KeyCode)
-	if typeof(K) == 'string' then
-		if Phobia.KeyEnum[K] then
-			return Phobia.KeyEnum[K];
-		end;
-
-		return K;
-	end;
-
-	if K == nil then return 'None' end; return (Phobia.KeyEnum[K.Name] or K.Name);
-end;
-
-function Phobia:StrToKeyCode(str: string)
-	if Phobia.EnumReverse[str] then
-		return Enum.KeyCode[Phobia.EnumReverse[str]];
-	end;
-
-	return Enum.KeyCode[str];
-end;
-
-function Phobia:RegisiterHandler(Handler: Frame , Signal)
-	local handle = {};
-	local ZINdex = Handler.ZIndex;
-
-	function handle:AddToggle(Config)
-		Config = Phobia:ProcessParams(Config , {
-			Default = false,
-			Flag = nil,
-			Callback = EmptyFunction,
-		});
-
-		local Toggle = Instance.new("Frame")
-		local UICorner = Instance.new("UICorner")
-		local Circle = Instance.new("Frame")
-		local UICorner_2 = Instance.new("UICorner")
-
-		Toggle.Name = Phobia.RandomString();
-		Toggle.Parent = Handler
-		Toggle.BackgroundColor3 = Color3.fromRGB(10, 13, 21)
-		Toggle.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		Toggle.BorderSizePixel = 0
-		Toggle.ClipsDescendants = true
-		Toggle.Size = UDim2.new(0, 30, 0, 18)
-		Toggle.ZIndex = ZINdex + 13
-		Toggle.LayoutOrder = -(#Handler:GetChildren() + 5);
-
-		UICorner.CornerRadius = UDim.new(1, 0)
-		UICorner.Parent = Toggle
-
-		Circle.Name = Phobia.RandomString();
-		Circle.Parent = Toggle
-		Circle.AnchorPoint = Vector2.new(0.5, 0.5)
-		Circle.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-		Circle.BackgroundTransparency = 0.500
-		Circle.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		Circle.BorderSizePixel = 0
-		Circle.Position = UDim2.new(0.300000012, 0, 0.5, 0)
-		Circle.Size = UDim2.new(0, 16, 0, 16)
-		Circle.ZIndex = ZINdex + 14
-
-		UICorner_2.CornerRadius = UDim.new(1, 0)
-		UICorner_2.Parent = Circle
-
-		local ToggleLib = {
-			Root = Toggle	
-		};
-
-		ToggleLib.SetUI = LPH_NO_VIRTUALIZE(function(value)
-			if value then
-				Phobia.PlayAnimate(Toggle,SlowyTween,{
-					BackgroundTransparency = 0,
-					BackgroundColor3 = Phobia.AccentColor
-				})
-
-				Phobia.PlayAnimate(Circle,SlowyTween,{
-					BackgroundColor3 = Color3.fromRGB(255, 255, 255),
-					BackgroundTransparency = 0,
-					Position = UDim2.new(0.7, 0, 0.5, 0)
-				})
-			else
-				Phobia.PlayAnimate(Toggle,SlowyTween,{
-					BackgroundTransparency = 0,
-					BackgroundColor3 = Color3.fromRGB(10, 13, 21)
-				})
-
-				Phobia.PlayAnimate(Circle,SlowyTween,{
-					BackgroundColor3 = Color3.fromRGB(255, 255, 255),
-					BackgroundTransparency = 0.500,
-					Position = UDim2.new(0.300000012, 0, 0.5, 0)
-				})
-			end;
-		end);
-
-		ToggleLib.SetVisible = LPH_NO_VIRTUALIZE(function(value)
-			if value then
-				ToggleLib.SetUI(Config.Default);
-			else
-				Phobia.PlayAnimate(Toggle,SlowyTween,{
-					BackgroundTransparency = 1,
-					BackgroundColor3 = Color3.fromRGB(10, 13, 21)
-				})
-
-				Phobia.PlayAnimate(Circle,SlowyTween,{
-					BackgroundColor3 = Color3.fromRGB(255, 255, 255),
-					BackgroundTransparency = 1,
-					Position = UDim2.new(0.300000012, 0, 0.5, 0)
-				})
-			end;
-		end);
-
-		ToggleLib.SetUI(Config.Default);
-		ToggleLib.SetVisible(Signal:GetValue());
-
-		Phobia:CreateInput(Toggle , LPH_NO_VIRTUALIZE(function()
-			Config.Default = not Config.Default;
-
-			ToggleLib.SetUI(Config.Default);
-
-			Config.Callback(Config.Default)
-		end))
-
-		ToggleLib.Signal = Signal:Connect(ToggleLib.SetVisible);
-
-		function ToggleLib:GetValue()
-			return Config.Default;
-		end;
-
-		function ToggleLib:SetValue(v)
-			Config.Default = v;
-
-			if Signal:GetValue() then
-				ToggleLib.SetUI(Config.Default);
-			end;
-
-			Config.Callback(Config.Default)
-		end;
-
-		if Config.Flag then
-			Phobia.Flags[Config.Flag] = ToggleLib;
-		end;
-
-		return ToggleLib;
-	end;
-
-	function handle:AddSlider(Config)
-		Config = Phobia:ProcessParams(Config , {
-			Default = 50,
-			Min = 0,
-			Max = 10,
-			Type = "",
-			Rounding = 0,
-			Nums = {},
-			Flag = nil,
-			Size = 125,
-			Callback = EmptyFunction,
-		});
-
-		local SliderLib = {};
-
-		SliderLib.GetSize = LPH_NO_VIRTUALIZE(function()
-			return (Config.Default - Config.Min) / (Config.Max - Config.Min);
-		end);
-
-		local FullNumSize = TextService:GetTextSize(string.rep("0",(Config.Rounding + #tostring(Config.Max))+1)..tostring(Config.Type),10,Enum.Font.Gotham,Vector2.new(math.huge,math.huge));
-
-		SliderLib.MaximumSize = FullNumSize.X;
-
-		if Config.Nums then
-			local nszie = 0;
-
-			for i,ns in next , Config.Nums do
-				local size = TextService:GetTextSize(string.rep("m",string.len(tostring(ns))),10,Enum.Font.Gotham,Vector2.new(math.huge,math.huge));
-
-				if nszie < size.X then
-					nszie = size.X;
-				end
-			end;
-
-			if SliderLib.MaximumSize < nszie then
-				SliderLib.MaximumSize = nszie;
-			end;
-		end;
-
-		local Slider = Instance.new("Frame")
-		local UICorner = Instance.new("UICorner")
-		local ValueFrame = Instance.new("Frame")
-		local UICorner_2 = Instance.new("UICorner")
-		local UIStroke = Instance.new("UIStroke")
-		local ValueLabel = Instance.new("TextBox")
-		local SlideMain = Instance.new("Frame")
-		local SlideFrame = Instance.new("Frame")
-		local UICorner_3 = Instance.new("UICorner")
-		local SlideMoving = Instance.new("Frame")
-		local UICorner_4 = Instance.new("UICorner")
-		local Frame = Instance.new("Frame")
-		local UICorner_5 = Instance.new("UICorner")
-		local boxSize = 2;
-
-		Slider.Name = Phobia.RandomString();
-		Slider.Parent = Handler
-		Slider.BackgroundColor3 = Color3.fromRGB(26, 28, 36)
-		Slider.BackgroundTransparency = 1.000
-		Slider.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		Slider.BorderSizePixel = 0
-		Slider.ClipsDescendants = false
-		Slider.Size = UDim2.new(0, Config.Size, 0, 18)
-		Slider.ZIndex = ZINdex + 13
-		Slider.LayoutOrder = -(#Handler:GetChildren() + 5);
-
-		UICorner.CornerRadius = UDim.new(0, 4)
-		UICorner.Parent = Slider
-
-		ValueFrame.Name = Phobia.RandomString();
-		ValueFrame.Parent = Slider
-		ValueFrame.AnchorPoint = Vector2.new(1, 0)
-		ValueFrame.BackgroundColor3 = Color3.fromRGB(26, 28, 36)
-		ValueFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		ValueFrame.BorderSizePixel = 0
-		ValueFrame.ClipsDescendants = true
-		ValueFrame.Position = UDim2.new(1, 0, 0, 0)
-		ValueFrame.Size = UDim2.new(0, SliderLib.MaximumSize + boxSize, 0, 18)
-		ValueFrame.ZIndex = ZINdex + 13
-
-		UICorner_2.CornerRadius = UDim.new(0, 4)
-		UICorner_2.Parent = ValueFrame
-
-		UIStroke.Transparency = 0.650
-		UIStroke.Color = Color3.fromRGB(45, 48, 58)
-		UIStroke.Parent = ValueFrame
-
-		ValueLabel.Name = Phobia.RandomString();
-		ValueLabel.Parent = ValueFrame
-		ValueLabel.AnchorPoint = Vector2.new(0.5, 0.5)
-		ValueLabel.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-		ValueLabel.BackgroundTransparency = 1.000
-		ValueLabel.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		ValueLabel.BorderSizePixel = 0
-		ValueLabel.Position = UDim2.new(0.5, 0, 0.5, 0)
-		ValueLabel.Size = UDim2.new(1, 0, 1, 0)
-		ValueLabel.ZIndex = ZINdex + 14
-		ValueLabel.Font = Enum.Font.Gotham
-		ValueLabel.Text = tostring(Config.Default)..tostring(Config.Type);
-		ValueLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
-		ValueLabel.TextSize = 10.000
-		ValueLabel.ClearTextOnFocus = false;
-		ValueLabel.TextTransparency = 0.350
-
-		SlideMain.Name = Phobia.RandomString();
-		SlideMain.Parent = Slider
-		SlideMain.AnchorPoint = Vector2.new(0, 0.5)
-		SlideMain.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-		SlideMain.BackgroundTransparency = 1.000
-		SlideMain.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		SlideMain.BorderSizePixel = 0
-		SlideMain.Position = UDim2.new(0, 0, 0.5, 0)
-		SlideMain.Size = UDim2.new(1, -((SliderLib.MaximumSize + 11)), 0, 18)
-		SlideMain.ZIndex = ZINdex + 13
-
-		SlideFrame.Name = Phobia.RandomString();
-		SlideFrame.Parent = SlideMain
-		SlideFrame.AnchorPoint = Vector2.new(0, 0.5)
-		SlideFrame.BackgroundColor3 = Color3.fromRGB(30, 29, 36)
-		SlideFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		SlideFrame.BorderSizePixel = 0
-		SlideFrame.Position = UDim2.new(0, 0, 0.5, 0)
-		SlideFrame.Size = UDim2.new(1, 0, 0, 5)
-		SlideFrame.ZIndex = ZINdex + 13
-
-		UICorner_3.CornerRadius = UDim.new(1, 0)
-		UICorner_3.Parent = SlideFrame
-
-		SlideMoving.Name = Phobia.RandomString();
-		SlideMoving.Parent = SlideFrame
-		SlideMoving.BackgroundColor3 = Phobia.AccentColor
-		SlideMoving.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		SlideMoving.BorderSizePixel = 0
-		SlideMoving.Size = UDim2.new(SliderLib.GetSize(), 0, 1, 0)
-		SlideMoving.ZIndex = ZINdex + 14
-
-		UICorner_4.CornerRadius = UDim.new(1, 0)
-		UICorner_4.Parent = SlideMoving
-
-		Frame.Parent = SlideMoving
-		Frame.AnchorPoint = Vector2.new(1, 0.5)
-		Frame.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-		Frame.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		Frame.BorderSizePixel = 0
-		Frame.Position = UDim2.new(1, 5, 0.5, 0)
-		Frame.Size = UDim2.new(0, 10, 0, 10)
-		Frame.ZIndex = ZINdex + 15
-
-		UICorner_5.CornerRadius = UDim.new(1, 0)
-		UICorner_5.Parent = Frame
-
-		local LoadText = LPH_NO_VIRTUALIZE(function()
-			if Config.Nums[Config.Default] then
-				ValueLabel.Text = Config.Nums[Config.Default]
-
-			else
-				ValueLabel.Text = tostring(Config.Default)..tostring(Config.Type);
-
-			end;
-		end);
-
-		ValueLabel.FocusLost:Connect(LPH_NO_VIRTUALIZE(function()
-			local OutVal = Phobia:ParseInput(ValueLabel.Text , true);
-			if OutVal then
-				local rx = math.clamp(OutVal , Config.Min , Config.Max);
-				local Value = Phobia.Rounding(rx,Config.Rounding);
-
-				if Value then
-					Config.Default = Value;
-
-					TweenService:Create(SlideMoving , ManualTween ,{
-						Size = UDim2.new(SliderLib.GetSize(), 0, 1, 0)
-					}):Play();
-
-					LoadText();
-
-					Config.Callback(Config.Default)
-				else
-					LoadText();
-				end;
-
-			else
-				LoadText()
-			end;
-		end));
-
-		SliderLib.SetRender = LPH_NO_VIRTUALIZE(function(value)
-			if value then
-				Phobia.PlayAnimate(ValueFrame,SlowyTween,{
-					BackgroundTransparency = 0,
-					Size = UDim2.new(0, SliderLib.MaximumSize + boxSize, 0, 18)
-				});
-
-				Phobia.PlayAnimate(UIStroke,SlowyTween,{
-					Transparency = 0.650
-				});
-
-				Phobia.PlayAnimate(ValueLabel,SlowyTween,{
-					TextTransparency = 0.350
-				});
-
-				Phobia.PlayAnimate(SlideFrame,SlowyTween,{
-					BackgroundTransparency = 0
-				});
-
-				Phobia.PlayAnimate(SlideMoving,SlowyTween,{
-					BackgroundTransparency = 0,
-					Size = UDim2.new(SliderLib.GetSize(), 0, 1, 0)
-				});
-
-				Phobia.PlayAnimate(Frame,SlowyTween,{
-					BackgroundTransparency = 0
-				});
-			else
-				Phobia.PlayAnimate(ValueFrame,SlowyTween,{
-					BackgroundTransparency = 1,
-				});
-
-				Phobia.PlayAnimate(UIStroke,SlowyTween,{
-					Transparency = 1
-				});
-
-				Phobia.PlayAnimate(ValueLabel,SlowyTween,{
-					TextTransparency = 1
-				});
-
-				Phobia.PlayAnimate(SlideFrame,SlowyTween,{
-					BackgroundTransparency = 1
-				});
-
-				Phobia.PlayAnimate(SlideMoving,SlowyTween,{
-					BackgroundTransparency = 1,
-					Size = UDim2.new(0, 0, 1, 0)
-				});
-
-				Phobia.PlayAnimate(Frame,SlowyTween,{
-					BackgroundTransparency = 1
-				});
-			end;
-		end);
-
-		SliderLib.SetRender(Signal:GetValue());
-		SliderLib.Signal = Signal:Connect(SliderLib.SetRender);
-
-		local Update = function(Input)
-			local SizeScale = math.clamp((((Input.Position.X) - SlideMain.AbsolutePosition.X) / SlideMain.AbsoluteSize.X), 0, 1);
-			local Main = ((Config.Max - Config.Min) * SizeScale) + Config.Min;
-			local Value = Phobia.Rounding(Main,Config.Rounding);
-			local PositionX = UDim2.fromScale(SizeScale, 1);
-			local Size = ((Value - Config.Min) / (Config.Max - Config.Min)) + 0.02;
-
-			Config.Default = Value;
-
-			TweenService:Create(SlideMoving , ManualTween ,{
-				Size = UDim2.new(SliderLib.GetSize(), 0, 1, 0)
-			}):Play();
-
-			LoadText()
-
-
-			Config.Callback(Value)
-		end;
-
-		local IsHold = false;
-
-		do
-			SlideMain.InputBegan:Connect(LPH_NO_VIRTUALIZE(function(Input)
-				if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
-					IsHold = true
-					Update(Input)
-				end
-			end))
-
-			SlideMain.InputEnded:Connect(LPH_NO_VIRTUALIZE(function(Input)
-				if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
-					if UserInputService.TouchEnabled then
-						if not Phobia:IsMouseOverFrame(SlideMain) then
-							IsHold = false
-						end;
-					else
-						IsHold = false
-					end;
-				end
-			end))
-
-			UserInputService.InputChanged:Connect(LPH_NO_VIRTUALIZE(function(Input)
-				if IsHold then
-					if (Input.UserInputType == Enum.UserInputType.MouseMovement or Input.UserInputType == Enum.UserInputType.Touch)  then
-						if UserInputService.TouchEnabled then
-							if not Phobia:IsMouseOverFrame(SlideMain) then
-								IsHold = false
-							else
-								Update(Input)
-							end;
-						else
-							Update(Input)
-						end;
-					end;
-				end;
-			end));
-		end;
-
-		function SliderLib:GetValue()
-			return Config.Default;
-		end;
-
-		function SliderLib:SetValue(v)
-			Config.Default = v;
-
-			if Signal:GetValue() then
-				Phobia.PlayAnimate(SlideMoving,SlowyTween,{
-					BackgroundTransparency = 0,
-					Size = UDim2.new(SliderLib.GetSize(), 0, 1, 0)
-				});
-			end;
-
-			LoadText()
-
-			Config.Callback(Config.Default);
-		end;
-
-		if Config.Flag then
-			Phobia.Flags[Config.Flag] = SliderLib;
-		end;
-
-		return SliderLib;
-	end;
-
-	function handle:AddOption(GearIcon)
-		local Option = Instance.new("Frame")
-		local Icon = Instance.new("TextLabel")
-		local UICorner = Instance.new("UICorner")
-
-		Option.Name = Phobia.RandomString();
-		Option.Parent = Handler
-		Option.BackgroundColor3 = Color3.fromRGB(39, 40, 49)
-		Option.BackgroundTransparency = 1.000
-		Option.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		Option.BorderSizePixel = 0
-		Option.ClipsDescendants = true
-		Option.Size = UDim2.new(0, 20, 0, 18)
-		Option.ZIndex = ZINdex + 13
-		Option.LayoutOrder = -(#Handler:GetChildren() + 5);
-
-		Icon.Name = Phobia.RandomString();
-		Icon.Parent = Option
-		Icon.AnchorPoint = Vector2.new(0.5, 0.5)
-		Icon.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-		Icon.BackgroundTransparency = 1.000
-		Icon.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		Icon.BorderSizePixel = 0
-		Icon.Position = UDim2.new(0.5, 0, 0.5, 0)
-		Icon.Size = UDim2.new(1, 0, 1, 0)
-		Icon.ZIndex = ZINdex + 14
-		Icon.TextColor3 = Color3.fromRGB(223, 223, 223)
-		Icon.TextTransparency = 0.400
-		Phobia:ApplyIcon(Icon , (GearIcon == 1 and 'gear') or (GearIcon == 2 and 'chevron-large-right') or 'three-dots-horizontal' , { Size = 15 });
-		Icon.TextWrapped = true
-
-		UICorner.CornerRadius = UDim.new(0, 4)
-		UICorner.Parent = Option
-
-		local Window = Phobia:CreateOptionWindow(Option , ZINdex + 13);
-		local reciveSignal;
-
-		Window.SetRender = LPH_NO_VIRTUALIZE(function(value)
-			if value then
-				Phobia.PlayAnimate(Icon , SlowyTween , {
-					TextTransparency = 0.400
-				})
-			else
-				Phobia.PlayAnimate(Icon , SlowyTween , {
-					TextTransparency = 1
-				})
-			end;
-		end);
-
-		Window.SetRender(Signal:GetValue());
-		Signal:Connect(Window.SetRender);
-
-		local bthg = Phobia:CreateInput(Option , LPH_NO_VIRTUALIZE(function()
-			if reciveSignal then
-				reciveSignal:Disconnect();
-				reciveSignal = nil;	
-			end;
-
-			Window.Signal:SetValue(true);
-
-			reciveSignal = UserInputService.InputBegan:Connect(function(Input)
-				if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
-					if not Phobia:IsMouseOverFrame(Window.Root) and not Phobia:IsMouseOverFrame(Option) then
-						if reciveSignal then
-							reciveSignal:Disconnect();
-							reciveSignal = nil;	
-						end;
-
-						Window.Signal:SetValue(false);
+		return root
+	end
+	-- Items is visible in the reference, but has no corresponding category PNG.
+	local root = panel(parent, name, x, y, size, size)
+	local k, c = size / 24, color or gray
+	if name == "Items" then
+		panel(root, "Paper", 3 * k, 1 * k, 17 * k, 22 * k, c, 1.8 * k)
+		for i = 1, 3 do
+			panel(root, "Mark", 5 * k, (2 + 5 * i) * k, 2 * k, 2 * k, black, 0.5 * k)
+			panel(root, "Line", 9 * k, (2 + 5 * i) * k, 9 * k, 1.7 * k, black, 0.5 * k)
+		end
+	elseif name == "Down" then
+		for i = 0, 4 do
+			panel(root, "Line", i * 2 * k, (7 + i * 2) * k, (24 - i * 4) * k, 2.6 * k, c)
+		end
+	else
+		label(
+			root,
+			utf8.char(utf8.codepoint(name ~= "" and name or "?")),
+			0,
+			0,
+			size,
+			size,
+			size * 0.8,
+			c,
+			Enum.TextXAlignment.Center
+		)
+	end
+	return root
+end
+Phobia.IconNames = Freeze((function()
+	local names = { "Items", "Down" }
+	for name in spriteRects do
+		table.insert(names, name)
+	end
+	table.sort(names)
+	return names
+end)())
+function Window:Icon(parent, name, x, y, size, color)
+	return icon(parent, name, x, y, size, color)
+end
+
+-- One clock for the entire UI. Offsets are measured in turns.
+local modes = { "Theme", "Fade", "Rainbow", "Astolfo", "Static" }
+function Window:_sample(offset)
+	local mode = self.ColorMode
+	if mode == "Static" then
+		return self.Fixed
+	end
+	local p = (self._phase + offset) % 1
+	local triangle = 1 - math.abs(2 * p - 1)
+	if mode == "Rainbow" then
+		return Color3.fromHSV(p, 0.82, 1)
+	end
+	if mode == "Astolfo" then
+		return Color3.fromHSV(0.5 + triangle * 0.5, 0.5, 1)
+	end
+	local a, b = self.From, self.To
+	if mode == "Fade" then
+		a, b = self.FadeFrom, self.FadeTo
+	end
+	return a:Lerp(b, triangle)
+end
+
+-- Two vertical gradients, composited with a horizontal alpha ramp, reproduce
+-- the four-corner interpolation of the client's rounded rectangles.
+function Window:_updateInk(ink)
+	-- Controls with the same phase and span share immutable sequences for this refresh.
+	local palette = ink.Palette
+	if palette.Generation ~= self._generation then
+		local p, span = palette.Phase, palette.Span
+		if span then
+			local points = palette.Points
+			for i = 0, 8 do
+				points[i + 1] = ColorSequenceKeypoint.new(i / 8, self:_sample(p + i * span / 8))
+			end
+			palette.Left = ColorSequence.new(points)
+		elseif ink.Right then
+			palette.Left = ColorSequence.new(self:_sample(p), self:_sample(p + 0.25))
+			palette.Right = ColorSequence.new(self:_sample(p + 0.75), self:_sample(p + 0.5))
+		else
+			palette.Left = ColorSequence.new(self:_sample(p), self:_sample(p + 0.5))
+		end
+		palette.Glow = self:_sample(p + 0.125)
+		palette.Generation = self._generation
+	end
+	if ink.Glow then
+		local color = if ink.Control and not ink.Control.Value then muted else palette.Glow
+		if ink.LastGlow ~= color then
+			for _, edge in ink.Glow do
+				edge.Color = color
+			end
+			ink.LastGlow = color
+		end
+	end
+	ink.Left.Color = palette.Left
+	if ink.Right then
+		ink.Right.Color = palette.Right
+	end
+end
+
+function Window:_paint(obj, phase, radius, ctrl, span)
+	phase = phase or 0
+	local key = tostring(phase) .. "/" .. (if span then tostring(span) elseif radius then "panel" else "linear")
+	local palette = self._palettes[key]
+	if not palette then
+		palette = { Phase = phase, Span = span, Points = if span then table.create(9) else nil }
+		self._palettes[key] = palette
+	end
+	local ink = { Palette = palette }
+	local blend = spriteContent and radius ~= nil
+	ink.Left = new("UIGradient", obj, { Rotation = if blend then 90 else 0 })
+	if blend then
+		local layer = round(
+			new("ImageLabel", obj, {
+				Name = "Blend",
+				Size = full,
+				BackgroundTransparency = 1,
+				BorderSizePixel = 0,
+				ImageContent = spriteContent,
+				ImageRectOffset = Vector2.new(4, 328),
+				ImageRectSize = Vector2.new(256, 32),
+				ImageTransparency = obj.BackgroundTransparency,
+			}),
+			radius
+		)
+		ink.Right = new("UIGradient", layer, { Rotation = 90 })
+		obj:GetPropertyChangedSignal("BackgroundTransparency"):Connect(function()
+			layer.ImageTransparency = obj.BackgroundTransparency
+		end)
+		if obj.Name == "TitleBar" then
+			local corner = layer:FindFirstChildOfClass("UICorner")
+			pcall(function()
+				corner.BottomLeftRadius = UDim.new()
+				corner.BottomRightRadius = UDim.new()
+			end)
+		end
+	end
+	if ctrl then
+		ink.Control = ctrl
+		local mod = ctrl.Module
+		mod._ink = mod._ink or {}
+		table.insert(mod._ink, ink)
+		if mod.IsOpen then
+			self._live[ink] = true
+		end
+	end
+	self:_updateInk(ink)
+	return ink
+end
+
+function Window:_refreshInk()
+	self._generation += 1
+	for ink in self._live do
+		local ctrl = ink.Control
+		if not ctrl or ctrl.Visible then
+			self:_updateInk(ink)
+		end
+	end
+	if self._hud then
+		self._hud:_paint()
+	end
+	if self._reopenInk and self.Reopen.Visible then
+		self:_updateInk(self._reopenInk)
+	end
+end
+
+function Window:_accents()
+	table.clear(self._live)
+	if self.Visible then
+		if self.Main.Visible then
+			if self._brandGradient then
+				self._live[self._brandGradient] = true
+			end
+			if self.Create and self.Create.Visible then
+				self._live[self._createInk] = true
+			end
+			for _, entry in self._tiles do
+				if entry.Frame.Visible and entry.Inks then
+					for _, ink in entry.Inks do
+						self._live[ink] = true
 					end
 				end
-			end)
-		end));
-
-		Phobia:AddSignal(bthg.MouseEnter:Connect(LPH_NO_VIRTUALIZE(function()
-			Phobia.PlayAnimate(Option , SlowyTween , {
-				BackgroundTransparency = 0.5
-			})
-
-			Phobia.PlayAnimate(Icon , SlowyTween , {
-				TextTransparency = 0.25
-			})
-		end)));
-
-		Phobia:AddSignal(bthg.MouseLeave:Connect(LPH_NO_VIRTUALIZE(function()
-			Phobia.PlayAnimate(Option , SlowyTween , {
-				BackgroundTransparency = 1.000
-			})
-
-			Phobia.PlayAnimate(Icon , SlowyTween , {
-				TextTransparency = 0.400
-			})
-		end)));
-
-		return Window;
-	end;
-
-	function handle:AddColorPicker(Config)
-		Config = Phobia:ProcessParams(Config , {
-			Default = Color3.fromRGB(255, 255, 255),
-			Callback  = EmptyFunction,
-		});
-
-		if typeof(Config.Default) == 'string' then
-			Config.Default = Color3.fromHex(Config.Default:gsub('#',''));
-		end;
-
-		local ColorPickerLib = {};
-		local ColorPicker = Instance.new("Frame")
-		local UICorner = Instance.new("UICorner")
-		local UIStroke = Instance.new("UIStroke")
-		local ImageLabel = Instance.new("ImageLabel")
-		local UICorner_2 = Instance.new("UICorner")
-
-		ColorPicker.Name = Phobia.RandomString();
-		ColorPicker.Parent = Handler
-		ColorPicker.BackgroundColor3 = Config.Default;
-		ColorPicker.BackgroundTransparency = 0
-		ColorPicker.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		ColorPicker.BorderSizePixel = 0
-		ColorPicker.ClipsDescendants = true
-		ColorPicker.Size = UDim2.new(0, 18, 0, 18)
-		ColorPicker.ZIndex = ZINdex + 13
-		ColorPicker.LayoutOrder = -(#Handler:GetChildren() + 5);
-
-		UICorner.CornerRadius = UDim.new(0, 4)
-		UICorner.Parent = ColorPicker
-
-		UIStroke.Transparency = 0.650
-		UIStroke.Color = Color3.fromRGB(45, 48, 58)
-		UIStroke.Parent = ColorPicker
-
-		ImageLabel.Parent = ColorPicker
-		ImageLabel.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-		ImageLabel.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		ImageLabel.BorderSizePixel = 0
-		ImageLabel.Size = UDim2.new(1, 0, 1, 0)
-		ImageLabel.ZIndex = ZINdex + 11
-		ImageLabel.Image = ""
-		ImageLabel.ImageTransparency = 1
-		ImageLabel.BackgroundTransparency = 1;
-		ImageLabel.ScaleType = Enum.ScaleType.Crop
-
-		UICorner_2.CornerRadius = UDim.new(0, 4)
-		UICorner_2.Parent = ImageLabel
-
-		local BackendM = Phobia:CreateColorPicker(ColorPicker);
-
-		BackendM:SetValue(Config.Default)
-		BackendM.Callback = function(color)
-			ColorPicker.BackgroundColor3 = color;
-			Config.Default = color;
-			Config.Callback(Config.Default);
-		end;
-
-		local signal;
-		Phobia:CreateInput(ColorPicker , LPH_NO_VIRTUALIZE(function()
-			if signal then
-				signal:Disconnect();
-				signal = nil;
-			end;
-
-			BackendM.SetRender(true);
-
-			signal = UserInputService.InputBegan:Connect(function(Input)
-				if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
-					if not Phobia:IsMouseOverFrame(ColorPicker) and not Phobia:IsMouseOverFrame(BackendM.Root) then
-						if signal then
-							signal:Disconnect();
-							signal = nil;
-						end;
-
-						BackendM.SetRender(false);
-					end;
-				end;
-			end)
-		end));
-
-		ColorPickerLib.SetRender = LPH_NO_VIRTUALIZE(function(value)
-			if value then
-				Phobia.PlayAnimate(ColorPicker , SlowyTween , {
-					BackgroundTransparency = 0
-				})
-
-				Phobia.PlayAnimate(UIStroke , SlowyTween , {
-					Transparency = 0.650
-				})
-
-				Phobia.PlayAnimate(ImageLabel , SlowyTween , {
-					ImageTransparency = 0.9
-				})
-			else
-				Phobia.PlayAnimate(ColorPicker , SlowyTween , {
-					BackgroundTransparency = 1
-				})
-
-				Phobia.PlayAnimate(UIStroke , SlowyTween , {
-					Transparency = 1
-				})
-
-				Phobia.PlayAnimate(ImageLabel , SlowyTween , {
-					ImageTransparency = 1
-				})
-			end;
-		end);
-
-		ColorPickerLib.SetRender(Signal:GetValue());
-		Signal:Connect(ColorPickerLib.SetRender);
-
-		function ColorPickerLib:GetValue()
-			return Config.Default;
-		end;
-
-		function ColorPickerLib:SetValue(v)
-			Config.Default = v;
-			BackendM:SetValue(Config.Default)
-		end;
-
-		if Config.Flag then
-			Phobia.Flags[Config.Flag] = ColorPickerLib;
-		end;
-
-		return ColorPickerLib;
-	end;
-
-	function handle:AddKeybind(Config)
-		Config = Phobia:ProcessParams(Config,{
-			Default = nil,
-			Blacklist = {},
-			Callback = EmptyFunction,
-			Flag = nil
-		});
-
-		local KeybindLib = {};
-
-		local Keybind = Instance.new("Frame")
-		local UICorner = Instance.new("UICorner")
-		local UIStroke = Instance.new("UIStroke")
-		local ValueLabel = Instance.new("TextLabel")
-
-		Keybind.Name = Phobia.RandomString();
-		Keybind.Parent = Handler
-		Keybind.BackgroundColor3 = Color3.fromRGB(26, 28, 36)
-		Keybind.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		Keybind.BorderSizePixel = 0
-		Keybind.ClipsDescendants = true
-		Keybind.Size = UDim2.new(0, 45, 0, 18)
-		Keybind.ZIndex = ZINdex + 13
-		Keybind.LayoutOrder = -(#Handler:GetChildren() + 5);
-
-		UICorner.CornerRadius = UDim.new(0, 4)
-		UICorner.Parent = Keybind
-
-		UIStroke.Transparency = 0.650
-		UIStroke.Color = Color3.fromRGB(45, 48, 58)
-		UIStroke.Parent = Keybind
-
-		ValueLabel.Name = Phobia.RandomString();
-		ValueLabel.Parent = Keybind
-		ValueLabel.AnchorPoint = Vector2.new(0.5, 0.5)
-		ValueLabel.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-		ValueLabel.BackgroundTransparency = 1.000
-		ValueLabel.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		ValueLabel.BorderSizePixel = 0
-		ValueLabel.ClipsDescendants = true
-		ValueLabel.Position = UDim2.new(0.5, 0, 0.5, 0)
-		ValueLabel.Size = UDim2.new(1, 0, 1, 0)
-		ValueLabel.ZIndex = ZINdex + 14
-		ValueLabel.Font = Enum.Font.Gotham
-		ValueLabel.Text = Phobia:KeyCodeToStr(Config.Default or "None")
-		ValueLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
-		ValueLabel.TextSize = 10.000
-		ValueLabel.TextTransparency = 0.500
-
-		KeybindLib.SetRender = LPH_NO_VIRTUALIZE(function(value)
-			if value then
-				Phobia.PlayAnimate(Keybind,SlowyTween, {
-					BackgroundTransparency = 0
-				})
-
-				Phobia.PlayAnimate(UIStroke,SlowyTween, {
-					Transparency = 0.650
-				})
-
-				Phobia.PlayAnimate(ValueLabel,SlowyTween, {
-					TextTransparency = 0.500
-				})
-			else
-				Phobia.PlayAnimate(Keybind,SlowyTween, {
-					BackgroundTransparency = 1
-				})
-
-				Phobia.PlayAnimate(UIStroke,SlowyTween, {
-					Transparency = 1
-				})
-
-				Phobia.PlayAnimate(ValueLabel,SlowyTween, {
-					TextTransparency = 1
-				})
-			end;
-		end);
-
-		function KeybindLib:Update()
-			local size = TextService:GetTextSize(ValueLabel.Text,ValueLabel.TextSize,ValueLabel.Font,Vector2.new(math.huge,math.huge));
-
-			Phobia.PlayAnimate(Keybind , SlowyTween , {
-				Size = UDim2.new(0, size.X + 7, 0, 18)
-			})
-		end;
-
-		local IsBlacklist = LPH_NO_VIRTUALIZE(function(v)
-			return Config.Blacklist and (Config.Blacklist[v] or TableFind(Config.Blacklist,v))
-		end);
-
-		KeybindLib:Update()
-
-		KeybindLib.SetRender(Signal:GetValue());
-		Signal:Connect(KeybindLib.SetRender);
-
-		local IsBinding = false;
-		Phobia:CreateInput(Keybind , function()
-			if IsBinding then
-				return;
-			end;
-
-			IsBinding = true;
-
-			ValueLabel.Text = "...";
-
-			KeybindLib:Update();
-
-			local Selected = nil;
-
-			while not Selected do
-				local Key = UserInputService.InputBegan:Wait();
-
-				if Key.KeyCode ~= Enum.KeyCode.Unknown and not IsBlacklist(Key.KeyCode) and not IsBlacklist(Key.KeyCode.Name) then
-					Selected = Key.KeyCode;
-				else
-					if Key.UserInputType == Enum.UserInputType.MouseButton1 and not IsBlacklist(Enum.UserInputType.MouseButton1) and not IsBlacklist("M1B") then
-						Selected = "M1B";
-					elseif Key.UserInputType == Enum.UserInputType.MouseButton2 and not IsBlacklist(Enum.UserInputType.MouseButton2) and not IsBlacklist("M2B") then
-						Selected = "M2B";
-					end;
-				end;
-			end;
-
-			IsBinding = false;
-
-			local KeyName = typeof(Selected) == "string" and Selected or Selected.Name;
-
-			Config.Default = KeyName;
-			KeybindLib.CurrentKey = KeyName;
-
-			ValueLabel.Text = Phobia:KeyCodeToStr(KeyName);
-
-			KeybindLib:Update();
-		end)
-
-		KeybindLib.CurrentKey = Config.Default;
-
-		local function kbMatch(input, cur)
-			if not cur or cur == "None" or cur == "" then return false end;
-			if typeof(cur) == "string" then
-				if cur == "M1B" then return input.UserInputType == Enum.UserInputType.MouseButton1 end;
-				if cur == "M2B" then return input.UserInputType == Enum.UserInputType.MouseButton2 end;
-				return input.KeyCode.Name == cur;
-			end;
-			return input.KeyCode == cur;
-		end;
-
-		Phobia:AddSignal(UserInputService.InputBegan:Connect(function(input, gpe)
-			if gpe then return end;
-			if IsBinding then return end;
-			if kbMatch(input, KeybindLib.CurrentKey) then
-				task.spawn(function() pcall(Config.Callback, true) end);
-			end;
-		end));
-
-		Phobia:AddSignal(UserInputService.InputEnded:Connect(function(input, gpe)
-			if kbMatch(input, KeybindLib.CurrentKey) then
-				task.spawn(function() pcall(Config.Callback, false) end);
-			end;
-		end));
-
-		function KeybindLib:GetValue()
-			return Config.Default;
-		end;
-
-		function KeybindLib:SetValue(v)
-			Config.Default = v;
-			KeybindLib.CurrentKey = v;
-			ValueLabel.Text = Phobia:KeyCodeToStr(v);
-			KeybindLib:Update();
-		end;
-
-		if Config.Flag then
-			Phobia.Flags[Config.Flag] = KeybindLib;
-		end;
-
-		return KeybindLib;
-	end;
-
-	function handle:AddTextInput(Config)
-		Config = Phobia:ProcessParams(Config , {
-			Default = "",
-			Placeholder = "Placeholder",
-			Callback = print,
-			Flag = nil,
-			Size = 100,
-			Numeric = false,
-		});
-
-		local TextBoxLib = {};
-
-		local TextInput = Instance.new("Frame")
-		local UICorner = Instance.new("UICorner")
-		local UIStroke = Instance.new("UIStroke")
-		local TextBox = Instance.new("TextBox")
-
-		TextInput.Name = Phobia.RandomString();
-		TextInput.Parent = Handler
-		TextInput.BackgroundColor3 = Color3.fromRGB(26, 28, 36)
-		TextInput.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		TextInput.BorderSizePixel = 0
-		TextInput.ClipsDescendants = true
-		TextInput.Size = UDim2.new(0, Config.Size, 0, 18)
-		TextInput.ZIndex = ZINdex + 13
-		TextInput.LayoutOrder = -(#Handler:GetChildren() + 5);
-
-		UICorner.CornerRadius = UDim.new(0, 4)
-		UICorner.Parent = TextInput
-
-		UIStroke.Transparency = 0.650
-		UIStroke.Color = Color3.fromRGB(45, 48, 58)
-		UIStroke.Parent = TextInput
-
-		TextBox.Parent = TextInput
-		TextBox.AnchorPoint = Vector2.new(0, 0.5)
-		TextBox.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-		TextBox.BackgroundTransparency = 1.000
-		TextBox.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		TextBox.BorderSizePixel = 0
-		TextBox.Position = UDim2.new(0, 5, 0.5, 0)
-		TextBox.Size = UDim2.new(1, -5, 0, 17)
-		TextBox.ZIndex = ZINdex + 14
-		TextBox.ClearTextOnFocus = false
-		TextBox.Font = Enum.Font.Gotham
-		TextBox.PlaceholderText = Config.Placeholder
-		TextBox.Text = tostring(Config.Default)
-		TextBox.TextColor3 = Color3.fromRGB(255, 255, 255)
-		TextBox.TextSize = 11.000
-		TextBox.TextTransparency = 0.350
-		TextBox.TextXAlignment = Enum.TextXAlignment.Left
-
-		TextBoxLib.SetRender = LPH_NO_VIRTUALIZE(function(value)
-			if value then
-				Phobia.PlayAnimate(TextInput , SlowyTween ,{
-					BackgroundTransparency = 0
-				})	
-
-				Phobia.PlayAnimate(UIStroke , SlowyTween ,{
-					Transparency = 0.650
-				})	
-
-				Phobia.PlayAnimate(TextBox , SlowyTween ,{
-					TextTransparency = 0.350
-				})	
-			else
-				Phobia.PlayAnimate(TextInput , SlowyTween ,{
-					BackgroundTransparency = 1
-				})	
-
-				Phobia.PlayAnimate(UIStroke , SlowyTween ,{
-					Transparency = 1
-				})	
-
-				Phobia.PlayAnimate(TextBox , SlowyTween ,{
-					TextTransparency = 1
-				})
-			end;
-		end);
-
-		Phobia:AddSignal(TextBox:GetPropertyChangedSignal('Text'):Connect(LPH_NO_VIRTUALIZE(function()
-			local valout = Phobia:ParseInput(TextBox.Text , Config.Numeric);
-
-			if Config.Numeric then
-				TextBox.Text = string.gsub(TextBox.Text , '[^0-9.]','')
-			end;
-
-			if valout then
-				Config.Default = valout;
-				Config.Callback(valout);
 			end
-		end)));
-
-		TextBoxLib.SetRender(Signal:GetValue());
-		Signal:Connect(TextBoxLib.SetRender);
-
-		function TextBoxLib:GetValue()
-			return Config.Default;
-		end;
-
-		function TextBoxLib:SetValue(v)
-			Config.Default = v;
-			TextBox.Text = tostring(v);
-			Config.Callback(Config.Default);
-		end;
-
-		if Config.Flag then
-			Phobia.Flags[Config.Flag] = TextBoxLib;
-		end;
-
-		return TextBoxLib;
-	end;
-
-	function handle:AddDropdown(Config)
-		Config = Phobia:ProcessParams(Config , {
-			Default = nil,
-			Values = {},
-			Multi = false,
-			Callback = EmptyFunction,
-			AutoUpdate = false,
-			Flag = nil,
-			Size = 100
-		})
-
-		Config.Default = Phobia.ProcessDropdown(Config.Default);
-
-		local Dropdown = Instance.new("Frame")
-		local DropdownIcon = Instance.new("TextLabel")
-		local UICorner = Instance.new("UICorner")
-		local UIStroke = Instance.new("UIStroke")
-		local BasedLabel = Instance.new("TextLabel")
-
-		Dropdown.Name = Phobia.RandomString();
-		Dropdown.Parent = Handler
-		Dropdown.BackgroundColor3 = Color3.fromRGB(26, 28, 36)
-		Dropdown.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		Dropdown.BorderSizePixel = 0
-		Dropdown.ClipsDescendants = true
-		Dropdown.Size = UDim2.new(0, Config.Size, 0, 18)
-		Dropdown.ZIndex = ZINdex + 13
-		Dropdown.LayoutOrder = -(#Handler:GetChildren() + 5);
-
-		DropdownIcon.Name = Phobia.RandomString();
-		DropdownIcon.Parent = Dropdown
-		DropdownIcon.AnchorPoint = Vector2.new(1, 0.5)
-		DropdownIcon.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-		DropdownIcon.BackgroundTransparency = 1.000
-		DropdownIcon.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		DropdownIcon.BorderSizePixel = 0
-		DropdownIcon.Position = UDim2.new(1, -2, 0.5, 0)
-		DropdownIcon.Size = UDim2.new(0, 18, 0, 18)
-		DropdownIcon.ZIndex = ZINdex + 14
-		DropdownIcon.Text = ""
-		DropdownIcon.TextColor3 = Color3.fromRGB(223, 223, 223)
-		DropdownIcon.TextTransparency = 0.250
-		DropdownIcon.TextWrapped = true
-		Phobia:ApplyIcon(DropdownIcon , 'chevron-small-down' , { Size = 15 });
-
-		UICorner.CornerRadius = UDim.new(0, 4)
-		UICorner.Parent = Dropdown
-
-		UIStroke.Transparency = 0.650
-		UIStroke.Color = Color3.fromRGB(45, 48, 58)
-		UIStroke.Parent = Dropdown
-
-		BasedLabel.Name = Phobia.RandomString();
-		BasedLabel.Parent = Dropdown
-		BasedLabel.AnchorPoint = Vector2.new(0, 0.5)
-		BasedLabel.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-		BasedLabel.BackgroundTransparency = 1.000
-		BasedLabel.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		BasedLabel.BorderSizePixel = 0
-		BasedLabel.ClipsDescendants = true
-		BasedLabel.Position = UDim2.new(0, 5, 0.5, 0)
-		BasedLabel.Size = UDim2.new(1, -25, 0, 15)
-		BasedLabel.ZIndex = ZINdex + 14
-		BasedLabel.Font = Enum.Font.Gotham
-		BasedLabel.Text = Phobia.ParseDropdown(Config.Default);
-		BasedLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
-		BasedLabel.TextSize = 12.000
-		BasedLabel.TextTransparency = 0.5
-		BasedLabel.TextXAlignment = Enum.TextXAlignment.Left
-
-		do
-			local UIGradient = Instance.new("UIGradient")
-
-			UIGradient.Transparency = NumberSequence.new{NumberSequenceKeypoint.new(0.00, 0.00), NumberSequenceKeypoint.new(0.85, 0.23), NumberSequenceKeypoint.new(1.00, 1.00)}
-			UIGradient.Parent = BasedLabel;
-		end;
-
-		Phobia:AddSignal(Dropdown.MouseEnter:Connect(LPH_NO_VIRTUALIZE(function()
-			Phobia.PlayAnimate(BasedLabel , SlowyTween , {
-				TextTransparency = 0.200
-			})
-		end)));
-
-		Phobia:AddSignal(Dropdown.MouseLeave:Connect(LPH_NO_VIRTUALIZE(function()
-			Phobia.PlayAnimate(BasedLabel , SlowyTween , {
-				TextTransparency = 0.5
-			})
-		end)));
-
-		local DropdownLib = {
-			OpenSignal = Phobia:CreateSignal(false),
-			Signals = {},
-			Refuse = {},
-		};
-
-		DropdownLib.SetRender = LPH_NO_VIRTUALIZE(function(value)
-			if value then
-				Phobia.PlayAnimate(Dropdown , SlowyTween , {
-					BackgroundTransparency = 0
-				});
-
-				Phobia.PlayAnimate(DropdownIcon , SlowyTween , {
-					TextTransparency = 0.250
-				});
-
-				Phobia.PlayAnimate(UIStroke , SlowyTween , {
-					Transparency = 0.650
-				});
-
-				Phobia.PlayAnimate(BasedLabel , SlowyTween , {
-					TextTransparency = 0.5
-				});
-			else
-				Phobia.PlayAnimate(Dropdown , SlowyTween , {
-					BackgroundTransparency = 1
-				});
-
-				Phobia.PlayAnimate(DropdownIcon , SlowyTween , {
-					TextTransparency = 1
-				});
-
-				Phobia.PlayAnimate(UIStroke , SlowyTween , {
-					Transparency = 1
-				});
-
-				Phobia.PlayAnimate(BasedLabel , SlowyTween , {
-					TextTransparency = 1
-				});
-			end
-		end);
-
-		DropdownLib.SetRender(Signal:GetValue())
-		Signal:Connect(DropdownLib.SetRender);
-		DropdownLib.ExtentSize = 0;
-
-		do
-			local DropdownHandler = Instance.new("Frame")
-			local UICorner = Instance.new("UICorner")
-			local UIStroke = Instance.new("UIStroke")
-			local DropdownScrollFrame = Instance.new("ScrollingFrame")
-			local UIListLayout = Instance.new("UIListLayout")
-			local Shadow = Phobia:CreateShadow(DropdownHandler);
-
-			DropdownHandler.Name = Phobia.RandomString();
-			DropdownHandler.Parent = Phobia.ScreenGui;
-			DropdownHandler.AnchorPoint = Vector2.new(0.5, 0)
-			DropdownHandler.BackgroundColor3 = Color3.fromRGB(20, 22, 27)
-			DropdownHandler.BackgroundTransparency = 0.5
-			DropdownHandler.BorderColor3 = Color3.fromRGB(0, 0, 0)
-			DropdownHandler.BorderSizePixel = 0
-			DropdownHandler.ClipsDescendants = true
-			DropdownHandler.Position = UDim2.new(255,255,255,255)
-			DropdownHandler.Size = UDim2.new(0, 125, 0, 50)
-			DropdownHandler.ZIndex = ZINdex + 125
-			DropdownLib.BlockRoot = DropdownHandler;
-
-			Phobia:AddSignal(DropdownHandler:GetPropertyChangedSignal('BackgroundTransparency'):Connect(function()
-				if DropdownHandler.BackgroundTransparency > 0.9 then
-					DropdownHandler.Visible = false;
-					DropdownHandler.Parent = nil;
-				else
-					DropdownHandler.Visible = true;
-
-					if Phobia.Global3DRenderMode then
-						DropdownHandler.Parent = Phobia.GlobalSurfaceGui;
-					else
-						DropdownHandler.Parent = Phobia.ScreenGui;
-					end;
-				end;
-			end));
-
-			UICorner.CornerRadius = UDim.new(0, 10)
-			UICorner.Parent = DropdownHandler
-
-			UIStroke.Transparency = 0.650
-			UIStroke.Color = Color3.fromRGB(45, 48, 58)
-			UIStroke.Parent = DropdownHandler
-
-			DropdownScrollFrame.Name = Phobia.RandomString();
-			DropdownScrollFrame.Parent = DropdownHandler
-			DropdownScrollFrame.Active = true
-			DropdownScrollFrame.AnchorPoint = Vector2.new(0.5, 0.5)
-			DropdownScrollFrame.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-			DropdownScrollFrame.BackgroundTransparency = 1.000
-			DropdownScrollFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
-			DropdownScrollFrame.BorderSizePixel = 0
-			DropdownScrollFrame.Position = UDim2.new(0.5, 0, 0.5, 0)
-			DropdownScrollFrame.Size = UDim2.new(1, -5, 1, -5)
-			DropdownScrollFrame.ZIndex = ZINdex + 127
-			DropdownScrollFrame.ScrollBarThickness = 0
-
-			DropdownLib.RootItem = DropdownScrollFrame;
-
-			UIListLayout.Parent = DropdownScrollFrame
-			UIListLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-			UIListLayout.SortOrder = Enum.SortOrder.LayoutOrder
-
-			Phobia:AddSignal(UIListLayout:GetPropertyChangedSignal('AbsoluteContentSize'):Connect(LPH_NO_VIRTUALIZE(function()
-				DropdownScrollFrame.CanvasSize = UDim2.fromOffset(0,UIListLayout.AbsoluteContentSize.Y)
-				Phobia.PlayAnimate(DropdownHandler , SlowyTween , {
-					Size = UDim2.new(0, (Dropdown.AbsoluteSize.X + 5) + DropdownLib.ExtentSize, 0, math.min(UIListLayout.AbsoluteContentSize.Y + 5, 250));
-				})
-			end)));
-
-			local SetPosition = LPH_NO_VIRTUALIZE(function()
-				if Phobia:MoreThanHalfY(Dropdown.AbsolutePosition.Y + 85) then
-					DropdownHandler.AnchorPoint = Vector2.new(0.5,1)
-				else
-					DropdownHandler.AnchorPoint = Vector2.new(0.5,0)
-				end;
-
-				DropdownHandler.Position = UDim2.fromOffset(Dropdown.AbsolutePosition.X + (DropdownHandler.AbsoluteSize.X / 2), Dropdown.AbsolutePosition.Y + 85);
-
-			end);
-
-			DropdownLib.SetFrameRender = LPH_NO_VIRTUALIZE(function(value)
-				DropdownLib.OpenSignal:SetValue(value);
-
-				if value then
-					Shadow:Render(true);
-
-					DropdownHandler.Size = UDim2.new(0, (Dropdown.AbsoluteSize.X + 5) + DropdownLib.ExtentSize, 0, math.min(UIListLayout.AbsoluteContentSize.Y + 5, 250));
-
-					SetPosition();
-
-					Phobia.PlayAnimate(DropdownHandler , SlowyTween , {
-						BackgroundTransparency = 0.035
-					})
-
-					if Config.AutoUpdate then
-						DropdownLib:Generate();
-					end;
-				else
-
-					Phobia.PlayAnimate(DropdownHandler , SlowyTween , {
-						BackgroundTransparency = 1
-					})
-
-					Shadow:Render(false);
-				end;
-			end);
-
-			DropdownLib.SetFrameRender(false);
-		end;
-
-		local SecureSignal;
-		Phobia:CreateInput(Dropdown , LPH_NO_VIRTUALIZE(function()
-			if SecureSignal then
-				SecureSignal:Disconnect();
-				SecureSignal = nil;
-			end;
-
-			DropdownLib.SetFrameRender(true);
-			Phobia.IsMosueOverOtherFrame = true;
-
-			SecureSignal = UserInputService.InputBegan:Connect(function(Input)
-				if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
-					if not Phobia:IsMouseOverFrame(DropdownLib.BlockRoot) and not Phobia:IsMouseOverFrame(Dropdown) then
-						if SecureSignal then
-							SecureSignal:Disconnect();
-							SecureSignal = nil;
-						end;
-
-						Phobia.IsMosueOverOtherFrame = false;
-						DropdownLib.SetFrameRender(false);
-					end;
+			for _, cat in self.Categories do
+				if cat.Active.Visible or cat.Hovered then
+					self._live[cat.Gradient] = true
 				end
-			end)
-		end))
-
-		DropdownLib.IsMatch = LPH_NO_VIRTUALIZE(function(v1)
-			if typeof(Config.Default) =='table' then
-				if Config.Default[v1] or TableFind(Config.Default , v1) then
-					return true;
+				for _, mod in cat.Modules do
+					if mod.Enabled and mod.Card.Visible then
+						self._live[mod.Gradient] = true
+					end
 				end
 			end
-
-			if Config.Default == v1 then
-				return true;
-			end;
-		end);
-
-		function DropdownLib:Generate()
-			for i,v in next , DropdownLib.RootItem:GetChildren() do
-				if v:IsA('Frame') then
-					v:Destroy();
-				end;
-			end;
-
-			for i,v in next , DropdownLib.Signals do
-				v:Disconnect();
-			end;
-
-			TableClear(DropdownLib.Signals);
-			TableClear(DropdownLib.Refuse);
-
-			local Lastone;
-			for i,Value in next , Config.Values do
-				local isSec = (typeof(Value) == "table" and (Value.Section ~= nil or Value.Divider == true))
-				if isSec then
-					local SecFrame = Instance.new("Frame")
-					SecFrame.Name = Phobia.RandomString();
-					SecFrame.Parent = DropdownLib.RootItem
-					SecFrame.BackgroundTransparency = 1.000
-					SecFrame.BorderSizePixel = 0
-					if Value.Divider then
-						SecFrame.Size = UDim2.new(1, 0, 0, 7)
-					else
-						SecFrame.Size = UDim2.new(1, 0, 0, 14)
-					end;
-					SecFrame.ZIndex = ZINdex + 1258
-					if Value.Divider then
-						local Div = Instance.new("Frame")
-						Div.Name = Phobia.RandomString();
-						Div.Parent = SecFrame
-						Div.AnchorPoint = Vector2.new(0, 0.5)
-						Div.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-						Div.BackgroundTransparency = 1.000
-						Div.BorderSizePixel = 0
-						Div.Position = UDim2.new(0, 15, 0.5, 0)
-						Div.Size = UDim2.new(1, -30, 0, 1)
-						local DivGrad = Instance.new("UIGradient")
-						DivGrad.Color = ColorSequence.new(Color3.fromRGB(105, 115, 140))
-						DivGrad.Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.22, 0), NumberSequenceKeypoint.new(0.78, 0), NumberSequenceKeypoint.new(1, 1)})
-						DivGrad.Parent = Div
-						Div.ZIndex = ZINdex + 1258
-						table.insert(DropdownLib.Signals, DropdownLib.OpenSignal:Connect(LPH_NO_VIRTUALIZE(function(val)
-							if val then
-								Phobia.PlayAnimate(Div, SlowyTween, { BackgroundTransparency = 0 })
-							else
-								Phobia.PlayAnimate(Div, SlowyTween, { BackgroundTransparency = 1 })
-							end;
-						end)));
-					else
-						local SecLabel = Instance.new("TextLabel")
-						SecLabel.Name = Phobia.RandomString();
-						SecLabel.Parent = SecFrame
-						SecLabel.BackgroundTransparency = 1.000
-						SecLabel.BorderSizePixel = 0
-						SecLabel.Position = UDim2.new(0, 15, 0, 0)
-						SecLabel.Size = UDim2.new(1, -20, 0, 10)
-						SecLabel.ZIndex = ZINdex + 1258
-						SecLabel.Font = Enum.Font.GothamBold
-						SecLabel.Text = tostring(Value.Section);
-						SecLabel.TextColor3 = Color3.fromRGB(140, 150, 175)
-						SecLabel.TextSize = 9.000
-						SecLabel.TextTransparency = 1.000
-						SecLabel.TextXAlignment = Enum.TextXAlignment.Center
-						local SecLine = Instance.new("Frame")
-						SecLine.Name = Phobia.RandomString();
-						SecLine.Parent = SecFrame
-						SecLine.AnchorPoint = Vector2.new(0, 1)
-						SecLine.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-						SecLine.BackgroundTransparency = 1.000
-						SecLine.BorderSizePixel = 0
-						SecLine.Position = UDim2.new(0, 15, 1, -1)
-						SecLine.Size = UDim2.new(1, -30, 0, 1)
-						SecLine.ZIndex = ZINdex + 1258
-						local SecGrad = Instance.new("UIGradient")
-						SecGrad.Color = ColorSequence.new(Color3.fromRGB(105, 115, 140))
-						SecGrad.Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.22, 0), NumberSequenceKeypoint.new(0.78, 0), NumberSequenceKeypoint.new(1, 1)})
-						SecGrad.Parent = SecLine
-						local secsize = TextService:GetTextSize(SecLabel.Text, SecLabel.TextSize, SecLabel.Font, Vector2.new(math.huge, math.huge));
-						DropdownLib.ExtentSize = math.max(DropdownLib.ExtentSize, secsize.X);
-						table.insert(DropdownLib.Signals, DropdownLib.OpenSignal:Connect(LPH_NO_VIRTUALIZE(function(val)
-							if val then
-								Phobia.PlayAnimate(SecLabel, SlowyTween, { TextTransparency = 0.200 })
-								Phobia.PlayAnimate(SecLine, SlowyTween, { BackgroundTransparency = 0 })
-							else
-								Phobia.PlayAnimate(SecLabel, SlowyTween, { TextTransparency = 1 })
-								Phobia.PlayAnimate(SecLine, SlowyTween, { BackgroundTransparency = 1 })
-							end;
-						end)));
-					end;
-				else
-					local ItemFrame = Instance.new("Frame")
-					local ItemLabel = Instance.new("TextLabel")
-					local UICorner = Instance.new("UICorner")
-
-					ItemFrame.Name = Phobia.RandomString();
-					ItemFrame.Parent = DropdownLib.RootItem
-					ItemFrame.BackgroundColor3 = Color3.fromRGB(29, 31, 38)
-					ItemFrame.BackgroundTransparency = 1.000
-					ItemFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
-					ItemFrame.BorderSizePixel = 0
-					ItemFrame.Size = UDim2.new(1, 0, 0, 25)
-					ItemFrame.ZIndex = ZINdex + 1258
-
-					ItemLabel.Name = Phobia.RandomString();
-					ItemLabel.Parent = ItemFrame
-					ItemLabel.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-					ItemLabel.BackgroundTransparency = 1.000
-					ItemLabel.BorderColor3 = Color3.fromRGB(0, 0, 0)
-					ItemLabel.BorderSizePixel = 0
-					ItemLabel.Position = UDim2.new(0, 15, 0, 4)
-					ItemLabel.Size = UDim2.new(0,1, 0, 15)
-					ItemLabel.ZIndex = ZINdex + 1258
-					ItemLabel.Font = Enum.Font.Gotham
-					ItemLabel.Text = tostring(Value);
-					ItemLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
-					ItemLabel.TextSize = 13.000
-					ItemLabel.TextTransparency = 0.200
-					ItemLabel.TextXAlignment = Enum.TextXAlignment.Left
-
-					UICorner.CornerRadius = UDim.new(0, 10)
-					UICorner.Parent = ItemFrame
-					local sizetext = TextService:GetTextSize(ItemLabel.Text , ItemLabel.TextSize,ItemLabel.Font,Vector2.new(math.huge,math.huge));
-
-					DropdownLib.ExtentSize = math.max(DropdownLib.ExtentSize , sizetext.X);
-
-					local MIcon , MarkItem = nil , nil;
-
-					if Config.Multi then
-						local Icon = Instance.new("TextLabel")
-
-						Icon.Parent = ItemFrame;
-						Icon.AnchorPoint = Vector2.new(0, 0.5)
-						Icon.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-						Icon.BackgroundTransparency = 1.000
-						Icon.BorderColor3 = Color3.fromRGB(0, 0, 0)
-						Icon.BorderSizePixel = 0
-						Icon.Position = UDim2.new(0, 5, 0.5, 0)
-						Icon.Size = UDim2.new(0, 20, 0, 20)
-						Icon.ZIndex = ZINdex + 1259
-						Icon.Text = "";
-						Icon.TextColor3 = Color3.fromRGB(223, 223, 223)
-						Icon.TextTransparency = 1
-						Icon.TextWrapped = true;
-						Phobia:ApplyIcon(Icon , 'check' , { Size = 17 });
-
-						local VisiblewOfMult = LPH_NO_VIRTUALIZE(function()
-							if DropdownLib.IsMatch(Value) then
-								Phobia.PlayAnimate(ItemLabel , VSlowTween , {
-									TextTransparency = 0.200,
-									Position = UDim2.new(0, 30, 0, 4)
-								})
-
-								Phobia.PlayAnimate(Icon , vs , {
-									TextTransparency = 0.250
-								})
-
-								Lastone = ItemLabel;
-							else
-
-								Phobia.PlayAnimate(Icon , SlowyTween , {
-									TextTransparency = 1
-								})
-
-								Phobia.PlayAnimate(ItemLabel , VSlowTween , {
-									TextTransparency = 0.5,
-									Position = UDim2.new(0, 15, 0, 4)
-								})
-							end;
-						end);
-
-						MIcon = Icon;
-						MarkItem = VisiblewOfMult;
-					else
-						local DefaultVisible = LPH_NO_VIRTUALIZE(function()
-							if DropdownLib.IsMatch(Value) then
-								Phobia.PlayAnimate(ItemLabel , SlowyTween , {
-									TextTransparency = 0.200
-								})
-
-								Lastone = ItemLabel;
-							else
-								Phobia.PlayAnimate(ItemLabel , SlowyTween , {
-									TextTransparency = 0.5
-								})
-							end;
-						end);
-
-						MarkItem = DefaultVisible;
-					end;
-
-					MarkItem();
-
-					table.insert(DropdownLib.Refuse , MarkItem)
-
-					table.insert(DropdownLib.Signals,ItemFrame.MouseEnter:Connect(LPH_NO_VIRTUALIZE(function()
-						Phobia.PlayAnimate(ItemFrame , SlowyTween , {
-							BackgroundTransparency = 0.1
-						})
-					end)));
-
-					table.insert(DropdownLib.Signals,ItemFrame.MouseLeave:Connect(LPH_NO_VIRTUALIZE(function()
-						Phobia.PlayAnimate(ItemFrame , SlowyTween , {
-							BackgroundTransparency = 1
-						})
-					end)));
-
-					table.insert(DropdownLib.Signals , DropdownLib.OpenSignal:Connect(LPH_NO_VIRTUALIZE(function(val)
-						if val then
-							MarkItem();
-						else
-							Phobia.PlayAnimate(ItemLabel , SlowyTween , {
-								TextTransparency = 1
-							})
-
-							if MIcon then
-								Phobia.PlayAnimate(MIcon , SlowyTween , {
-									TextTransparency = 1
-								})
-							end;
-						end;
-					end)));
-
-					if Config.Multi then
-						local _,bth_signal = Phobia:CreateInput(ItemFrame , LPH_NO_VIRTUALIZE(function()
-							Config.Default[Value] = not Config.Default[Value];
-
-							MarkItem();
-
-							BasedLabel.Text = Phobia.ParseDropdown(Config.Default);
-
-							Config.Callback(Config.Default);
-						end));
-
-						table.insert(DropdownLib.Signals , bth_signal);
-					else
-						local _,bth_signal = Phobia:CreateInput(ItemFrame , LPH_NO_VIRTUALIZE(function()
-							Config.Default = Value;
-
-							for i,v in next , DropdownLib.Refuse do
-								task.spawn(v);
-							end;
-
-							BasedLabel.Text = Phobia.ParseDropdown(Config.Default);
-
-							Config.Callback(Config.Default);
-						end));
-
-						table.insert(DropdownLib.Signals , bth_signal);
-					end;
-				end
-			end;
-		end;
-
-		DropdownLib:Generate();
-
-		function DropdownLib:GetValue()
-			return Config.Default;
-		end;
-
-		function DropdownLib:SetValue(v)
-			Config.Default = v;
-
-			BasedLabel.Text = Phobia.ParseDropdown(Config.Default);
-
-			for i,v in next , DropdownLib.Refuse do
-				task.spawn(v);
-			end;
-
-			Config.Callback(Config.Default);
-		end;
-
-		function DropdownLib:SetValues(a)
-			Config.Values = a;
-
-			if not Config.AutoUpdate then
-				DropdownLib:Generate();
-			end;
-		end;
-
-		if Config.Flag then
-			Phobia.Flags[Config.Flag] = DropdownLib;
-		end;
-
-		return DropdownLib;
-	end;
-
-	return handle;
-end;
-
-Phobia.ProcessDropdown = LPH_NO_VIRTUALIZE(function(value)
-	if typeof(value) == 'table' then
-		local data = {};
-
-		for i,v in next , value do
-			if typeof(v) == 'boolean' and typeof(i) ~= 'number' then
-				data[i] = v;
-			else
-				data[v] = true;
-			end;
-		end;
-
-		return data;
-	else
-		return value;
-	end;
-end);
-
-Phobia.ParseDropdown = LPH_NO_VIRTUALIZE(function(value)
-	if not value then return 'Select'; end;
-
-	local Out;
-
-	if typeof(value) == 'table' then
-		if #value > 0 then
-			local x = {};
-
-			for i,v in next , value do
-				table.insert(x , tostring(v))
-			end;
-
-			Out = table.concat(x,' , ');
-
-			TableClear(x);
-		else
-			local x = {};
-
-			for i,v in next , value do
-				if v == true then
-					table.insert(x , tostring(i));
-				end			
-			end;
-
-			Out = table.concat(x,' , ');
-
-			TableClear(x)
-
-			if not Out:byte() then
-				Out = 'Select';
-			end
-		end;
-	else
-		Out = tostring(value or 'Select');
-	end;
-
-	return Out;
-end);
-
-function Phobia:ParseInput(Value , Numeric)
-	if not Value then
-		return (Numeric and nil) or "";	
-	end;
-
-	if Numeric then
-		local out = string.gsub(tostring(Value), '[^0-9.%-]', '')
-
-		if tonumber(out) then
-			return tonumber(out);
-		end;
-
-		return nil;
-	end;
-
-	return Value;
-end;
-
-function Phobia:CreateToolTips(Container: Frame , Name: string , Content: string)
-	local Tooltips = Instance.new("Frame")
-	local UICorner = Instance.new("UICorner")
-	local UIStroke = Instance.new("UIStroke")
-	local TooltipName = Instance.new("TextLabel")
-	local TooltipContent = Instance.new("TextLabel")
-	local Shadow = Phobia:CreateShadow(Tooltips);
-
-	Tooltips.Name = Phobia.RandomString();
-	Tooltips.BackgroundColor3 = Color3.fromRGB(20, 22, 27)
-	Tooltips.BackgroundTransparency = 0.075
-	Tooltips.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	Tooltips.BorderSizePixel = 0
-	Tooltips.ClipsDescendants = true
-	Tooltips.Position = UDim2.new(255,255,255,255)
-	Tooltips.Size = UDim2.new(0,0,0,0)
-	Tooltips.ZIndex = 130
-
-	UICorner.CornerRadius = UDim.new(0, 10)
-	UICorner.Parent = Tooltips
-
-	UIStroke.Transparency = 0.650
-	UIStroke.Color = Color3.fromRGB(45, 48, 58)
-	UIStroke.Parent = Tooltips
-
-	TooltipName.Name = Phobia.RandomString();
-	TooltipName.Parent = Tooltips
-	TooltipName.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-	TooltipName.BackgroundTransparency = 1.000
-	TooltipName.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	TooltipName.BorderSizePixel = 0
-	TooltipName.Position = UDim2.new(0, 15, 0, 5)
-	TooltipName.Size = UDim2.new(0, 1, 0, 20)
-	TooltipName.ZIndex = 132
-	TooltipName.Font = Enum.Font.GothamMedium
-	TooltipName.Text = Name
-	TooltipName.TextColor3 = Color3.fromRGB(255, 255, 255)
-	TooltipName.TextSize = 15.000
-	TooltipName.TextXAlignment = Enum.TextXAlignment.Left
-
-	TooltipContent.Name = Phobia.RandomString();
-	TooltipContent.Parent = Tooltips
-	TooltipContent.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-	TooltipContent.BackgroundTransparency = 1.000
-	TooltipContent.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	TooltipContent.BorderSizePixel = 0
-	TooltipContent.Position = UDim2.new(0, 15, 0, 30)
-	TooltipContent.Size = UDim2.new(0, 1, 0, 15)
-	TooltipContent.ZIndex = 132
-	TooltipContent.Font = Enum.Font.GothamMedium
-	TooltipContent.Text = Content
-	TooltipContent.TextColor3 = Color3.fromRGB(255, 255, 255)
-	TooltipContent.TextSize = 12.000
-	TooltipContent.TextTransparency = 0.650
-	TooltipContent.TextXAlignment = Enum.TextXAlignment.Left
-	TooltipContent.TextYAlignment = Enum.TextYAlignment.Top
-
-	local ToolTip = {};
-
-	ToolTip.Update = LPH_NO_VIRTUALIZE(function()
-		local SizeName = TextService:GetTextSize(TooltipName.Text , TooltipName.TextSize , TooltipName.Font , Vector2.new(math.huge,math.huge));
-		local SizeContent = TextService:GetTextSize(TooltipContent.Text , TooltipContent.TextSize , TooltipContent.Font , Vector2.new(math.huge,math.huge));
-
-		local MaxX = math.max(SizeName.X , SizeContent.X) + 65;
-		local MaxY = SizeName.Y + SizeContent.Y + 30;
-
-		Phobia.PlayAnimate(Tooltips,SlowyTween , {
-			Size = UDim2.new(0,MaxX,0,MaxY)
-		})
-	end)
-
-	Phobia:AddSignal(Tooltips:GetPropertyChangedSignal('BackgroundTransparency'):Connect(LPH_NO_VIRTUALIZE(function()
-		if Tooltips.BackgroundTransparency > 0.9 then
-			Tooltips.Visible = false;
-			Tooltips.Parent = nil;
-		else
-			Tooltips.Visible = true;
-
-			if Phobia.Global3DRenderMode then
-				Tooltips.Parent = Phobia.GlobalSurfaceGui;
-			else
-				Tooltips.Parent = Phobia.ScreenGui;
-			end;
 		end
-	end)));
-
-	ToolTip.SetRender = LPH_NO_VIRTUALIZE(function(value)
-		if value then
-			Tooltips.Position = UDim2.fromOffset(Container.AbsolutePosition.X + Container.AbsoluteSize.X , Container.AbsolutePosition.Y + (Container.AbsoluteSize.Y + 25));
-
-			Phobia.PlayAnimate(Tooltips , SlowyTween , {
-				BackgroundTransparency = 0.075
-			})
-
-			Phobia.PlayAnimate(UIStroke , SlowyTween , {
-				Transparency = 0.650
-			})
-
-			Phobia.PlayAnimate(TooltipName , SlowyTween , {
-				TextTransparency = 0
-			})
-
-			Phobia.PlayAnimate(TooltipContent , SlowyTween , {
-				TextTransparency = 0.650
-			})
-
-			ToolTip.Update();
-			Shadow:Render(true);
-		else
-			Phobia.PlayAnimate(Tooltips , SlowyTween , {
-				BackgroundTransparency = 1
-			})
-
-			Phobia.PlayAnimate(UIStroke , SlowyTween , {
-				Transparency = 1
-			})
-
-			Phobia.PlayAnimate(TooltipName , SlowyTween , {
-				TextTransparency = 1
-			})
-
-			Phobia.PlayAnimate(TooltipContent , SlowyTween , {
-				TextTransparency = 1
-			})
-
-			Shadow:Render(false);
-		end;
-	end);
-
-	ToolTip.SetRender(false);
-	ToolTip.Update();
-
-	local DelayThread;
-	Phobia:AddSignal(Container.MouseEnter:Connect(LPH_NO_VIRTUALIZE(function()
-		if DelayThread then
-			task.cancel(DelayThread);
-			DelayThread = nil;
-		end;
-
-		DelayThread = task.delay(1,ToolTip.SetRender,true);
-	end)));
-
-	Phobia:AddSignal(Container.MouseLeave:Connect(LPH_NO_VIRTUALIZE(function()
-		if DelayThread then
-			task.cancel(DelayThread);
-			DelayThread = nil;
-		end;
-
-		ToolTip.SetRender(false);
-		ToolTip.Update();
-	end)))
-
-	return ToolTip;
-end;
-
-function Phobia:RegisiterItem(Frame: Frame , Signel)
-	local idx = {};
-	local LayerIndex = Frame.ZIndex;
-
-
-	function idx:AddImage(Config)
-		Config = Config or {}
-		local BasedFrame = Instance.new("Frame")
-		local Image = Instance.new("ImageLabel")
-		local LineFrame = Instance.new("Frame")
-		BasedFrame.Name = Phobia.RandomString();
-		BasedFrame.Parent = Frame
-		BasedFrame.BackgroundColor3 = Color3.fromRGB(25, 27, 33)
-		BasedFrame.BackgroundTransparency = 1.000
-		BasedFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		BasedFrame.BorderSizePixel = 0
-		BasedFrame.Size = Config.Size or UDim2.new(1, 0, 0, 120)
-		BasedFrame.ZIndex = LayerIndex + 8
-		Phobia:AddQuery(BasedFrame , "Image");
-		Image.Name = Phobia.RandomString();
-		Image.Parent = BasedFrame
-		Image.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-		Image.BackgroundTransparency = 1.000
-		Image.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		Image.BorderSizePixel = 0
-		Image.Position = UDim2.new(0, 0, 0, 0)
-		Image.Size = UDim2.new(1, 0, 1, 0)
-		Image.ZIndex = LayerIndex + 9
-		-- Drawn-first: if Config.Image names a built-in icon, render it as a vector;
-		-- a raw asset string is only used when the caller passes their own content.
-		if type(Config.Image) == 'string' and Phobia.Icons[Config.Image] then
-			Phobia:ApplyIcon(Image , Config.Image , { Size = Config.IconSize or 48 , Color = Config.Color or Phobia.AccentColor , Transparency = Config.Transparency or 0 });
-		else
-			Image.Image = Config.Image or "";
-			Image.ScaleType = Config.ScaleType or Enum.ScaleType.Fit
-			Image.ImageTransparency = Config.Transparency or 0
-		end;
-		LineFrame.Name = Phobia.RandomString();
-		LineFrame.Parent = BasedFrame
-		LineFrame.AnchorPoint = Vector2.new(0.5, 1)
-		LineFrame.BackgroundColor3 = Color3.fromRGB(45, 48, 58)
-		LineFrame.BackgroundTransparency = 0.650
-		LineFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		LineFrame.BorderSizePixel = 0
-		LineFrame.Position = UDim2.new(0.5, 0, 1, 0)
-		LineFrame.Size = UDim2.new(1, -20, 0, 1)
-		LineFrame.ZIndex = LayerIndex + 11
-		return Image;
-	end;
-
-	function idx:AddColoredLabel(Name: string, Color: Color3)
-		local BasedFrame = Instance.new("Frame")
-		local BasedLabel = Instance.new("TextLabel")
-		local LineFrame = Instance.new("Frame")
-		BasedFrame.Name = Phobia.RandomString();
-		BasedFrame.Parent = Frame
-		BasedFrame.BackgroundColor3 = Color3.fromRGB(25, 27, 33)
-		BasedFrame.BackgroundTransparency = 1.000
-		BasedFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		BasedFrame.BorderSizePixel = 0
-		BasedFrame.Size = UDim2.new(1, 0, 0, 32)
-		BasedFrame.ZIndex = LayerIndex + 8
-		Phobia:AddQuery(BasedFrame , Name);
-		BasedLabel.Name = Phobia.RandomString();
-		BasedLabel.Parent = BasedFrame
-		BasedLabel.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-		BasedLabel.BackgroundTransparency = 1.000
-		BasedLabel.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		BasedLabel.BorderSizePixel = 0
-		BasedLabel.Position = UDim2.new(0, 11, 0, 6)
-		BasedLabel.Size = UDim2.new(0, 1, 0, 18)
-		BasedLabel.ZIndex = LayerIndex + 9
-		BasedLabel.Font = Enum.Font.GothamMedium
-		BasedLabel.Text = Name
-		BasedLabel.TextColor3 = Color or Color3.fromRGB(138, 116, 255)
-		BasedLabel.TextSize = 16.000
-		BasedLabel.TextTransparency = 0
-		BasedLabel.TextXAlignment = Enum.TextXAlignment.Left
-		LineFrame.Name = Phobia.RandomString();
-		LineFrame.Parent = BasedFrame
-		LineFrame.AnchorPoint = Vector2.new(0.5, 1)
-		LineFrame.BackgroundColor3 = Color3.fromRGB(45, 48, 58)
-		LineFrame.BackgroundTransparency = 0.650
-		LineFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		LineFrame.BorderSizePixel = 0
-		LineFrame.Position = UDim2.new(0.5, 0, 1, 0)
-		LineFrame.Size = UDim2.new(1, -20, 0, 1)
-		LineFrame.ZIndex = LayerIndex + 11
-		return BasedLabel;
-	end;
-
-	function idx:AddLabel(Name: string,Warp: boolean)
-		local BasedFrame = Instance.new("Frame")
-		local BasedLabel = Instance.new("TextLabel")
-		local LineFrame = Instance.new("Frame")
-		local BasedHandler = Instance.new("Frame")
-		local UIListLayout = Instance.new("UIListLayout")
-		local UICorner = Instance.new("UICorner")
-
-		BasedFrame.Name = Phobia.RandomString();
-		BasedFrame.Parent = Frame
-		BasedFrame.BackgroundColor3 = Color3.fromRGB(25, 27, 33)
-		BasedFrame.BackgroundTransparency = 1.000
-		BasedFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		BasedFrame.BorderSizePixel = 0
-		BasedFrame.Size = UDim2.new(1, 0, 0, 30)
-		BasedFrame.ZIndex = LayerIndex + 8
-
-		Phobia:AddQuery(BasedFrame , Name);
-
-		BasedLabel.Name = Phobia.RandomString();
-		BasedLabel.Parent = BasedFrame
-		BasedLabel.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-		BasedLabel.BackgroundTransparency = 1.000
-		BasedLabel.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		BasedLabel.BorderSizePixel = 0
-		BasedLabel.Position = UDim2.new(0, 11, 0, 6)
-		BasedLabel.Size = UDim2.new(0,1, 0, 15)
-		BasedLabel.ZIndex = LayerIndex + 9
-		BasedLabel.Font = Enum.Font.Gotham
-		BasedLabel.Text = Name
-		BasedLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
-		BasedLabel.TextSize = 13.000
-		BasedLabel.TextTransparency = 0.35
-		BasedLabel.TextXAlignment = Enum.TextXAlignment.Left
-
-		LineFrame.Name = Phobia.RandomString();
-		LineFrame.Parent = BasedFrame
-		LineFrame.AnchorPoint = Vector2.new(0.5, 1)
-		LineFrame.BackgroundColor3 = Color3.fromRGB(45, 48, 58)
-		LineFrame.BackgroundTransparency = 0.650
-		LineFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		LineFrame.BorderSizePixel = 0
-		LineFrame.Position = UDim2.new(0.5, 0, 1, 0)
-		LineFrame.Size = UDim2.new(1, -20, 0, 1)
-		LineFrame.ZIndex = LayerIndex + 11
-
-		BasedHandler.Name = Phobia.RandomString();
-		BasedHandler.Parent = BasedFrame
-		BasedHandler.AnchorPoint = Vector2.new(1, 0)
-		BasedHandler.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-		BasedHandler.BackgroundTransparency = 1.000
-		BasedHandler.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		BasedHandler.BorderSizePixel = 0
-		BasedHandler.Position = UDim2.new(1, -11, 0, 2)
-		BasedHandler.Size = UDim2.new(1, -20, 0, 25)
-		BasedHandler.ZIndex = LayerIndex + 12
-
-		UIListLayout.Parent = BasedHandler
-		UIListLayout.FillDirection = Enum.FillDirection.Horizontal
-		UIListLayout.HorizontalAlignment = Enum.HorizontalAlignment.Right
-		UIListLayout.SortOrder = Enum.SortOrder.LayoutOrder
-		UIListLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-		UIListLayout.Padding = UDim.new(0, 5)
-
-		UICorner.CornerRadius = UDim.new(0, 10)
-		UICorner.Parent = BasedFrame
-
-		local UpdateWarp = LPH_NO_VIRTUALIZE(function()
-			local size = TextService:GetTextSize(BasedLabel.Text , BasedLabel.TextSize , BasedLabel.Font , Vector2.new(math.huge,math.huge));
-			Phobia.PlayAnimate(BasedFrame , SlowyTween , {
-				Size = UDim2.new(1, 0, 0, size.Y + 13);
-			})
-
-			BasedLabel.Size = UDim2.new(1, -35, 1, 0)
-			BasedLabel.TextYAlignment = Enum.TextYAlignment.Top;
-		end);
-
-		if Warp then
-			UpdateWarp();
-		end;
-
-		local handle = Phobia:RegisiterHandler(BasedHandler , Signel);
-
-		handle.Root = BasedFrame;
-
-		handle.SetRender = LPH_NO_VIRTUALIZE(function(value)
-			if value then
-				Phobia.PlayAnimate(BasedFrame , SlowyTween , {
-					BackgroundTransparency = 1
-				});
-
-				Phobia.PlayAnimate(BasedLabel , SlowyTween , {
-					TextTransparency = 0.35
-				})
-
-				Phobia.PlayAnimate(LineFrame , SlowyTween , {
-					BackgroundTransparency = 0.650
-				})
-			else
-				Phobia.PlayAnimate(BasedFrame , SlowyTween , {
-					BackgroundTransparency = 1
-				});
-
-				Phobia.PlayAnimate(BasedLabel , SlowyTween , {
-					TextTransparency = 1
-				})
-
-				Phobia.PlayAnimate(LineFrame , SlowyTween , {
-					BackgroundTransparency = 1
-				})
-			end;
-		end);
-
-		function handle:SetVisible(val)
-			BasedFrame.Visible = val;
-		end;
-
-		Phobia:AddSignal(BasedFrame.MouseEnter:Connect(LPH_NO_VIRTUALIZE(function()
-			Phobia.PlayAnimate(BasedFrame , SlowyTween , {
-				BackgroundTransparency = 0.35
-			});
-
-			Phobia.PlayAnimate(BasedLabel , SlowyTween , {
-				TextTransparency = 0.25
-			})
-
-		end)))
-
-		Phobia:AddSignal(BasedFrame.MouseLeave:Connect(LPH_NO_VIRTUALIZE(function()
-			Phobia.PlayAnimate(BasedFrame , SlowyTween , {
-				BackgroundTransparency = 1
-			});
-
-			Phobia.PlayAnimate(BasedLabel , SlowyTween , {
-				TextTransparency = 0.35
-			})
-		end)))
-
-		function handle:SetText(t)
-			local oldtxt = BasedLabel.Text;
-
-			BasedLabel.Text = t;
-
-			if Warp and oldtxt ~= t then
-				UpdateWarp();
-			end;
-		end;
-
-		function handle:ToolTip(Content: string)
-			handle.ToolTip = Phobia:CreateToolTips(BasedFrame , Name , Content);
-
-			return handle;
-		end;
-
-		handle.SetRender(Signel:GetValue());
-		Signel:Connect(handle.SetRender);
-
-		return handle;
-	end;
-
-	function idx:AddButton(Config)
-		Config = Phobia:ProcessParams(Config , {
-			Icon = 'chevron-large-left',
-			Name = "Button",
-			Callback = EmptyFunction,
-			ToolTip = nil,
-		});
-
-		local Button = {};
-		local ButtonFrame = Instance.new("Frame")
-		local BasedLabel = Instance.new("TextLabel")
-		local LineFrame = Instance.new("Frame")
-		local UICorner = Instance.new("UICorner")
-		local Icon = Instance.new("TextLabel")
-
-		Phobia:AddQuery(ButtonFrame , Config.Name);
-
-		ButtonFrame.Name = Phobia.RandomString();
-		ButtonFrame.Parent = Frame
-		ButtonFrame.BackgroundColor3 = Color3.fromRGB(25, 27, 33)
-		ButtonFrame.BackgroundTransparency = 1.000
-		ButtonFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		ButtonFrame.BorderSizePixel = 0
-		ButtonFrame.Size = UDim2.new(1, 0, 0, 30)
-		ButtonFrame.ZIndex = LayerIndex + 8
-
-		BasedLabel.Name = Phobia.RandomString();
-		BasedLabel.Parent = ButtonFrame
-		BasedLabel.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-		BasedLabel.BackgroundTransparency = 1.000
-		BasedLabel.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		BasedLabel.BorderSizePixel = 0
-		BasedLabel.Position = UDim2.new(0, 35, 0, 6)
-		BasedLabel.Size = UDim2.new(0,1, 0, 15)
-		BasedLabel.ZIndex = LayerIndex + 9
-		BasedLabel.Font = Enum.Font.Gotham
-		BasedLabel.Text = Config.Name;
-		BasedLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
-		BasedLabel.TextSize = 13.000
-		BasedLabel.TextTransparency = 0.200
-		BasedLabel.TextXAlignment = Enum.TextXAlignment.Left
-
-		LineFrame.Name = Phobia.RandomString();
-		LineFrame.Parent = ButtonFrame
-		LineFrame.AnchorPoint = Vector2.new(0.5, 1)
-		LineFrame.BackgroundColor3 = Color3.fromRGB(45, 48, 58)
-		LineFrame.BackgroundTransparency = 0.650
-		LineFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		LineFrame.BorderSizePixel = 0
-		LineFrame.Position = UDim2.new(0.5, 0, 1, 0)
-		LineFrame.Size = UDim2.new(1, -20, 0, 1)
-		LineFrame.ZIndex = LayerIndex + 11
-
-		UICorner.CornerRadius = UDim.new(0, 10)
-		UICorner.Parent = ButtonFrame
-
-		Icon.Name = Phobia.RandomString();
-		Icon.Parent = ButtonFrame
-		Icon.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-		Icon.BackgroundTransparency = 1.000
-		Icon.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		Icon.BorderSizePixel = 0
-		Icon.Position = UDim2.new(0, 11, 0, 5)
-		Icon.Size = UDim2.new(0, 18, 0, 18)
-		Icon.ZIndex = LayerIndex + 9
-		Icon.Text = ""
-		Icon.TextColor3 = Color3.fromRGB(223, 223, 223)
-		Icon.TextTransparency = 0.250
-		Icon.TextWrapped = true
-		Phobia:ApplyIcon(Icon , Config.Icon , { Size = 16 });
-
-		function Button:SetText(t)
-			BasedLabel.Text = t;
-		end;
-
-		function Button:SetIcon(t)
-			Phobia:ApplyIcon(Icon , t , { Size = 16 });
-		end;
-
-		local bth = Phobia:CreateInput(ButtonFrame , LPH_NO_VIRTUALIZE(function()
-			Config.Callback();
-		end));
-
-		Phobia:AddSignal(bth.MouseEnter:Connect(LPH_NO_VIRTUALIZE(function()
-			Phobia.PlayAnimate(ButtonFrame , SlowyTween , {
-				BackgroundTransparency = 0.35
-			});
-		end)))
-
-		Phobia:AddSignal(bth.MouseLeave:Connect(LPH_NO_VIRTUALIZE(function()
-			Phobia.PlayAnimate(ButtonFrame , SlowyTween , {
-				BackgroundTransparency = 1
-			});
-		end)))
-
-		Button.SetRender = LPH_NO_VIRTUALIZE(function(value)
-			if value then
-				Phobia.PlayAnimate(ButtonFrame , SlowyTween , {
-					BackgroundTransparency = 1
-				});
-
-				Phobia.PlayAnimate(BasedLabel , SlowyTween , {
-					TextTransparency = 0.200
-				});
-
-				Phobia.PlayAnimate(LineFrame , SlowyTween , {
-					BackgroundTransparency = 0.650
-				});
-
-				Phobia.PlayAnimate(Icon , SlowyTween , {
-					TextTransparency = 0.250
-				});
-			else
-				Phobia.PlayAnimate(ButtonFrame , SlowyTween , {
-					BackgroundTransparency = 1
-				});
-
-				Phobia.PlayAnimate(BasedLabel , SlowyTween , {
-					TextTransparency = 1
-				});
-
-				Phobia.PlayAnimate(LineFrame , SlowyTween , {
-					BackgroundTransparency = 1
-				});
-
-				Phobia.PlayAnimate(Icon , SlowyTween , {
-					TextTransparency = 1
-				});
-			end;
-		end);
-
-		if Config.ToolTip then
-			Button.ToolTip = Phobia:CreateToolTips(ButtonFrame , Config.Name , Config.ToolTip);
-		end;
-
-		Button.SetRender(Signel:GetValue())
-		Signel:Connect(Button.SetRender);
-
-		return Button;
-	end;
-
-	function idx:AddUserFrame(Name : string , Profile: string , Expires : string)
-		local UserFrame = Instance.new("Frame")
-		local UserLabel = Instance.new("TextLabel")
-		local LineFrame = Instance.new("Frame")
-		local UICorner = Instance.new("UICorner")
-		local LogoImage = Instance.new("Frame")
-		local UICorner_2 = Instance.new("UICorner")
-		local UserStatusLabel = Instance.new("TextLabel")
-
-		UserFrame.Name = Phobia.RandomString();
-		UserFrame.Parent = Frame
-		UserFrame.BackgroundColor3 = Color3.fromRGB(25, 27, 33)
-		UserFrame.BackgroundTransparency = 1.000
-		UserFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		UserFrame.BorderSizePixel = 0
-		UserFrame.Size = UDim2.new(1, 0, 0, 60)
-		UserFrame.ZIndex = LayerIndex + 8
-
-		UserLabel.Name = Phobia.RandomString();
-		UserLabel.Parent = UserFrame
-		UserLabel.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-		UserLabel.BackgroundTransparency = 1.000
-		UserLabel.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		UserLabel.BorderSizePixel = 0
-		UserLabel.Position = UDim2.new(0, 65, 0, 10)
-		UserLabel.Size = UDim2.new(1, -35, 0, 15)
-		UserLabel.ZIndex = LayerIndex + 9
-		UserLabel.Font = Enum.Font.Gotham
-		UserLabel.Text = Name or 'User'
-		UserLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
-		UserLabel.TextSize = 13.000
-		UserLabel.TextTransparency = 0.200
-		UserLabel.TextXAlignment = Enum.TextXAlignment.Left
-
-		LineFrame.Name = Phobia.RandomString();
-		LineFrame.Parent = UserFrame
-		LineFrame.AnchorPoint = Vector2.new(0.5, 1)
-		LineFrame.BackgroundColor3 = Color3.fromRGB(45, 48, 58)
-		LineFrame.BackgroundTransparency = 0.650
-		LineFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		LineFrame.BorderSizePixel = 0
-		LineFrame.Position = UDim2.new(0.5, 0, 1, 0)
-		LineFrame.Size = UDim2.new(1, -20, 0, 1)
-		LineFrame.ZIndex = LayerIndex + 11
-
-		UICorner.CornerRadius = UDim.new(0, 10)
-		UICorner.Parent = UserFrame
-
-		LogoImage.Name = Phobia.RandomString();
-		LogoImage.Parent = UserFrame
-		LogoImage.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-		LogoImage.BackgroundTransparency = 1.000
-		LogoImage.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		LogoImage.BorderSizePixel = 0
-		LogoImage.Position = UDim2.new(0, 10, 0, 5)
-		LogoImage.Size = UDim2.new(0, 45, 0, 45)
-		LogoImage.ZIndex = LayerIndex + 9
-		-- avatar is always drawn (built-in vector icon set)
-		Phobia:ApplyIcon(LogoImage , 'user' , { Size = 26 , Color = Color3.fromRGB(223, 223, 223) , Transparency = 0 });
-
-		UICorner_2.CornerRadius = UDim.new(1, 0)
-		UICorner_2.Parent = LogoImage
-
-		UserStatusLabel.Name = Phobia.RandomString();
-		UserStatusLabel.Parent = UserFrame
-		UserStatusLabel.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-		UserStatusLabel.BackgroundTransparency = 1.000
-		UserStatusLabel.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		UserStatusLabel.BorderSizePixel = 0
-		UserStatusLabel.Position = UDim2.new(0, 65, 0, 25)
-		UserStatusLabel.Size = UDim2.new(1, -35, 0, 15)
-		UserStatusLabel.ZIndex = LayerIndex + 9
-		UserStatusLabel.Font = Enum.Font.Gotham
-		UserStatusLabel.Text = Expires or 'Never'
-		UserStatusLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
-		UserStatusLabel.TextSize = 13.000
-		UserStatusLabel.TextTransparency = 0.200
-		UserStatusLabel.TextXAlignment = Enum.TextXAlignment.Left
-
-		local UserFrameItem = {};
-
-		UserFrameItem.SetRender = LPH_NO_VIRTUALIZE(function(value)
-			if value then
-				Phobia.PlayAnimate(UserLabel,SlowyTween,{
-					TextTransparency = 0.200
-				})
-
-				Phobia.PlayAnimate(LineFrame,SlowyTween,{
-					BackgroundTransparency = 0.650
-				})
-
-				Phobia.PlayAnimate(LogoImage,SlowyTween,{
-					ImageTransparency = 0
-				})
-
-				Phobia.PlayAnimate(UserStatusLabel,SlowyTween,{
-					TextTransparency = 0.200
-				})
-			else
-				Phobia.PlayAnimate(UserLabel,SlowyTween,{
-					TextTransparency = 1
-				})
-
-				Phobia.PlayAnimate(LineFrame,SlowyTween,{
-					BackgroundTransparency = 1
-				})
-
-				Phobia.PlayAnimate(LogoImage,SlowyTween,{
-					ImageTransparency = 1
-				})
-
-				Phobia.PlayAnimate(UserStatusLabel,SlowyTween,{
-					TextTransparency = 1
-				})
-			end;
-		end);
-
-		UserFrameItem.SetRender(Signel:GetValue())
-		Signel:Connect(UserFrameItem.SetRender);
-
-		function UserFrameItem:SetUsername(name)
-			UserLabel.Text = name or 'User'
-		end;
-
-		function UserFrameItem:SetProfile(Profile)
-			-- Profile is kept for API compatibility; the avatar is always drawn
-			Phobia:ApplyIcon(LogoImage , 'user' , { Size = 26 , Color = Color3.fromRGB(223, 223, 223) , Transparency = 0 });
-		end;
-
-		function UserFrameItem:SetExpires(Exp)
-			UserStatusLabel.Text = Exp or 'Never';
-		end;
-
-		return UserFrameItem;
-	end;
-
-	return idx;
-end;
-
-function Phobia:CreateWindow(Config)
-	Config = Phobia:ProcessParams(Config , {
-		Logo = Phobia.GlobalLogo,
-		Name = "Phobia",
-		Content = "Roblox",
-		Size = UDim2.new(0, 640, 0, 480),
-		ConfigFolder = "Phobia/Configs",
-		Enable3DRenderer = false,
-		Keybind = "Insert"
-	});
-
-	local Window = {
-		Logo = Config.Logo,
-		Name = Config.Name,
-		Content = Config.Content,
-		Size = Config.Size,
-		ConfigFolder = Config.ConfigFolder,
-		Signal = Phobia:CreateSignal(true),
-		Tabs = {},
-		CurrentTab = 1,
-		Keybind = Config.Keybind,
-		Enable3DRenderer = Config.Enable3DRenderer
-	};
-
-	Phobia.GlobalLogo = Window.Logo;
-
-	local Logging = Phobia:CreateLogger();
-	if not isfolder(Window.ConfigFolder) then
-		makefolder(Window.ConfigFolder);
-	end;
-
-	local WindowFrame = Instance.new("Frame")
-	local UICorner = Instance.new("UICorner")
-	local LeftMenuFrame = Instance.new("Frame")
-	local HeadFrame = Instance.new("Frame")
-	local LogoImage = Instance.new("Frame")
-	local UICorner_2 = Instance.new("UICorner")
-	local WindowName = Instance.new("TextLabel")
-	local WindowContent = Instance.new("TextLabel")
-	local LineFrame = Instance.new("Frame")
-	local LeftScrollingFrame = Instance.new("ScrollingFrame")
-	local UIListLayout = Instance.new("UIListLayout")
-	local BottomFrame = Instance.new("Frame")
-	local AccountProfile = Instance.new("Frame")
-	local UICorner_3 = Instance.new("UICorner")
-	local AccountName = Instance.new("TextLabel")
-	local ExpireLabel = Instance.new("TextLabel")
-	local LineFrame_2 = Instance.new("Frame")
-	local UserSettingButton = Instance.new("TextLabel")
-	local RightMenuFrame = Instance.new("Frame")
-	local UIStroke = Instance.new("UIStroke")
-	local UICorner_4 = Instance.new("UICorner")
-	local RightHeader = Instance.new("Frame")
-	local LineFrame_3 = Instance.new("Frame")
-	local ConfigFrame = Instance.new("Frame")
-	local UIStroke_2 = Instance.new("UIStroke")
-	local UICorner_5 = Instance.new("UICorner")
-	local ConfigIcon = Instance.new("TextLabel")
-	local LineFrame_4 = Instance.new("Frame")
-	local ConfigName = Instance.new("TextLabel")
-	local ConfigBthIcon = Instance.new("TextLabel")
-	local SearchFrame = Instance.new("Frame")
-	local SearchIcon = Instance.new("TextLabel")
-	local SearchBox = Instance.new("TextBox")
-	local TabContainer = Instance.new("Frame")
-
-	WindowFrame.Name = Phobia.RandomString();
-	WindowFrame.Parent = Phobia.ScreenGui;  Window.Root = WindowFrame;
-	WindowFrame.AnchorPoint = Vector2.new(0.5, 0.5)
-	WindowFrame.BackgroundColor3 = Phobia.MainColor
-	WindowFrame.BackgroundTransparency = 0.055
-	WindowFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	WindowFrame.BorderSizePixel = 0
-	WindowFrame.ClipsDescendants = true
-	WindowFrame.Position = UDim2.new(255, 0, 255, 0)
-	WindowFrame.Size = Window.Size
-	WindowFrame.Active = true;
-
-	if not Phobia.EnabledBlur then
-		WindowFrame.BackgroundTransparency = 0.0255
-	end;
-
-	local renderParentWindow = LPH_NO_VIRTUALIZE(function()
-		if Window.__3DRender then
-			if WindowFrame.BackgroundTransparency > 0.9 then
-				WindowFrame.Visible = false;
-				WindowFrame.Parent = nil
-			else
-				WindowFrame.Visible = true;
-
-				Phobia.PlayAnimate(WindowFrame,VSlowTween , {
-					Position = UDim2.fromScale(0.5,0.5);
-				});
-
-				WindowFrame.Parent = Window.SurfaceGui;
-			end;
-		else
-			if WindowFrame.BackgroundTransparency > 0.9 then
-				WindowFrame.Visible = false;
-				WindowFrame.Parent = nil
-			else
-				WindowFrame.Visible = true;
-				WindowFrame.Parent = Phobia.ScreenGui
-
-
-			end;
-		end;
-	end);
-
-	Phobia:AddSignal(WindowFrame:GetPropertyChangedSignal('BackgroundTransparency'):Connect(renderParentWindow))
-
-	Window.SetRender = LPH_NO_VIRTUALIZE(function(self , value)
-		if value then
-			Phobia.PlayAnimate(WindowFrame , SlowyTween , {
-				BackgroundTransparency = (Phobia.EnabledBlur and 0.055) or 0.0255,
-				Size = Window.Size
-			})
-
-			Phobia.PlayAnimate(LogoImage , SlowyTween , {
-				ImageTransparency = 0
-			})
-
-			Phobia.PlayAnimate(WindowName , SlowyTween , {
-				TextTransparency = 0
-			})
-
-			Phobia.PlayAnimate(WindowContent , SlowyTween , {
-				TextTransparency = 0.650
-			})
-
-			Phobia.PlayAnimate(LineFrame , SlowyTween , {
-				BackgroundTransparency = 0.650
-			})
-
-			Phobia.PlayAnimate(AccountProfile , SlowyTween , {
-				ImageTransparency = 0
-			})
-
-			Phobia.PlayAnimate(AccountName , SlowyTween , {
-				TextTransparency = 0
-			})
-
-			Phobia.PlayAnimate(ExpireLabel , SlowyTween , {
-				TextTransparency = 0.650
-			})
-
-			Phobia.PlayAnimate(LineFrame_2 , SlowyTween , {
-				BackgroundTransparency = 0.650
-			})
-
-			Phobia.PlayAnimate(UserSettingButton , SlowyTween , {
-				TextTransparency = 0.5
-			})
-
-			Phobia.PlayAnimate(RightMenuFrame , SlowyTween , {
-				BackgroundTransparency = 0.600
-			})
-
-			Phobia.PlayAnimate(UIStroke , SlowyTween , {
-				Transparency = 0.650
-			})
-
-			Phobia.PlayAnimate(LineFrame_3 , SlowyTween , {
-				BackgroundTransparency = 0.650
-			})
-
-			Phobia.PlayAnimate(ConfigFrame , SlowyTween , {
-				BackgroundTransparency = 0.750
-			})
-
-			Phobia.PlayAnimate(UIStroke_2 , SlowyTween , {
-				Transparency = 0.650
-			})
-
-			Phobia.PlayAnimate(ConfigIcon , SlowyTween , {
-				TextTransparency = 0.250
-			})
-
-			Phobia.PlayAnimate(LineFrame_4 , SlowyTween , {
-				BackgroundTransparency = 0.650
-			})
-
-			Phobia.PlayAnimate(ConfigName , SlowyTween , {
-				TextTransparency = 0.350
-			})
-
-			Phobia.PlayAnimate(ConfigBthIcon , SlowyTween , {
-				TextTransparency = 0.250
-			})
-
-			Phobia.PlayAnimate(SearchIcon , SlowyTween , {
-				TextTransparency = 0.250
-			})
-
-			Phobia.PlayAnimate(SearchBox , SlowyTween , {
-				TextTransparency = 0.350
-			})
-
-			Window.Shadow:Render(true);
-		else
-
-			Phobia.PlayAnimate(WindowFrame , SlowyTween , {
-				BackgroundTransparency = 1,
-				Size = Window.Size + UDim2.fromOffset(-15,-15)
-			})
-
-			Phobia.PlayAnimate(LogoImage , SlowyTween , {
-				ImageTransparency = 1
-			})
-
-			Phobia.PlayAnimate(WindowName , SlowyTween , {
-				TextTransparency = 1
-			})
-
-			Phobia.PlayAnimate(WindowContent , SlowyTween , {
-				TextTransparency = 1
-			})
-
-			Phobia.PlayAnimate(LineFrame , SlowyTween , {
-				BackgroundTransparency = 1
-			})
-
-			Phobia.PlayAnimate(AccountProfile , SlowyTween , {
-				ImageTransparency = 1
-			})
-
-			Phobia.PlayAnimate(AccountName , SlowyTween , {
-				TextTransparency = 1
-			})
-
-			Phobia.PlayAnimate(ExpireLabel , SlowyTween , {
-				TextTransparency = 1
-			})
-
-			Phobia.PlayAnimate(LineFrame_2 , SlowyTween , {
-				BackgroundTransparency = 1
-			})
-
-			Phobia.PlayAnimate(UserSettingButton , SlowyTween , {
-				TextTransparency = 1
-			})
-
-			Phobia.PlayAnimate(RightMenuFrame , SlowyTween , {
-				BackgroundTransparency = 1
-			})
-
-			Phobia.PlayAnimate(UIStroke , SlowyTween , {
-				Transparency = 1
-			})
-
-			Phobia.PlayAnimate(LineFrame_3 , SlowyTween , {
-				BackgroundTransparency = 1
-			})
-
-			Phobia.PlayAnimate(ConfigFrame , SlowyTween , {
-				BackgroundTransparency = 1
-			})
-
-			Phobia.PlayAnimate(UIStroke_2 , SlowyTween , {
-				Transparency = 1
-			})
-
-			Phobia.PlayAnimate(ConfigIcon , SlowyTween , {
-				TextTransparency = 1
-			})
-
-			Phobia.PlayAnimate(LineFrame_4 , SlowyTween , {
-				BackgroundTransparency = 1
-			})
-
-			Phobia.PlayAnimate(ConfigName , SlowyTween , {
-				TextTransparency = 1
-			})
-
-			Phobia.PlayAnimate(ConfigBthIcon , SlowyTween , {
-				TextTransparency = 1
-			})
-
-			Phobia.PlayAnimate(SearchIcon , SlowyTween , {
-				TextTransparency = 1
-			})
-
-			Phobia.PlayAnimate(SearchBox , SlowyTween , {
-				TextTransparency = 1
-			})
-
-			Window.Shadow:Render(false);
-		end;
-	end);
-
-	Window.Shadow = Phobia:CreateShadow(WindowFrame);
-	Window.Shadow:Render(false);
-
-	task.delay(0.25,function()
-		WindowFrame.Position = UDim2.new(0.5, 0, 0.5, 0)
-		Window:SetRender(true);
-		Phobia:AddSignal(Window.Signal:Connect(LPH_NO_VIRTUALIZE(function(...)
-			Window:SetRender(...);
-		end)))
+		for _, page in self._openPanels do
+			self._live[page.Ink] = true
+			for _, ink in page._ink or {} do
+				self._live[ink] = true
+			end
+		end
+	end
+	self:_refreshInk()
+end
+
+function Window:_advance(dt)
+	if self._dead then
+		return
+	end
+	if self._hud then
+		self._hud:_step(dt)
+	end
+	if self._dropdown and self.Visible and not self._dead then
+		self._dropdown:_positionList(true)
+	end
+	if self.Visible then
+		for picker in self._pickers do
+			picker:_placePicker()
+		end
+	end
+	if
+		not self.Animations
+		or self.ColorMode == "Static"
+		or (not self.Visible and not (self._hud and self._hud.Root.Visible))
+	then
+		return
+	end
+	self._elapsed += dt
+	if self._elapsed < 1 / 45 then
+		return
+	end
+	self._phase = (self._phase + self._elapsed * self.ColorSpeed / 4) % 1
+	self._elapsed = 0
+	self:_refreshInk()
+end
+
+function Window:SetColorMode(mode)
+	if not table.find(modes, mode) then
+		return
+	end
+	self.ColorMode = mode
+	if self._mode then
+		self._mode:Set(mode, true)
+	end
+	self:_refreshInk()
+end
+function Window:SetColorSpeed(speed)
+	if type(speed) ~= "number" or speed ~= speed then
+		return
+	end
+	self.ColorSpeed = math.clamp(speed, 0.1, 3)
+	if self._speed then
+		self._speed:Set(self.ColorSpeed, true)
+	end
+end
+
+function Window:SetAnimations(enabled)
+	self.Animations = enabled == true
+	if self._motionOption then
+		self._motionOption:Set(self.Animations, true)
+	end
+	self:_accents()
+end
+function Window:SetShadows(enabled)
+	self.MainShadow.Visible = enabled == true
+	for _, page in self._panels do
+		page.Shadow.Visible = enabled == true
+	end
+	if self._shadowOption then
+		self._shadowOption:Set(enabled == true, true)
+	end
+end
+function Window:SetTheme(first, last)
+	self.From, self.To = first, last
+	self.Colors = ColorSequence.new(first, last)
+	self:_refreshInk()
+	for _, entry in self.Themes or {} do
+		local selected = entry.First == first and entry.Last == last
+		if entry.Selected ~= selected then
+			entry.Selected = selected
+			local duration = if self.Animations then 0.19 else 0
+			tween(entry.Stroke, { Transparency = if selected then 0 else 1 }, duration)
+		end
+	end
+end
+function Window:_listen(event, fn)
+	table.insert(self._connections, event:Connect(fn))
+end
+local function drag(win, target, onStart, suspendScroll)
+	target.InputBegan:Connect(function(input)
+		if input.UserInputType == mouse or input.UserInputType == touch then
+			win:_stopDrag()
+			local move = onStart(input.Position)
+			if move then
+				local scroll
+				if input.UserInputType == touch and suspendScroll ~= false then
+					scroll = if suspendScroll
+						then suspendScroll
+						elseif win.Current then win.Current.Scroll
+						else nil
+				end
+				if scroll then
+					scroll.ScrollingEnabled = false
+				end
+				win._drag = { input = input, move = move, scroll = scroll }
+			end
+		end
 	end)
+end
+function Window:_stopDrag()
+	local d = self._drag
+	if d and d.scroll then
+		d.scroll.ScrollingEnabled = true
+	end
+	self._drag = nil
+end
+local function fraction(point, bar)
+	return math.clamp((point.X - bar.AbsolutePosition.X) / math.max(bar.AbsoluteSize.X, 1), 0, 1)
+end
+local function scroller(win, parent, x, y, w, h, trackX, pad)
+	local scroll = new("ScrollingFrame", parent, {
+		Name = "Scroll",
+		Position = px(x, y),
+		Size = px(w, h),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		ScrollBarThickness = 0,
+		ScrollBarImageTransparency = 1,
+		CanvasSize = UDim2.new(),
+		ScrollingDirection = Enum.ScrollingDirection.Y,
+		ElasticBehavior = Enum.ElasticBehavior.Never,
+		Active = true,
+	})
+	local height = h - pad * 2
+	table.insert(win._scrolls, scroll)
+	local rail = round(button(parent, "Track", trackX, y + pad, 10, height), 4)
+	rail.BackgroundTransparency = 0
+	rail.BackgroundColor3 = track
+	local knob = panel(rail, "Thumb", 0, 0, 10, 40, muted, 4)
+	hover(rail, knob, "BackgroundColor3", muted, rgb(150, 165, 175))
+	local function range()
+		return math.max(0, scroll.AbsoluteCanvasSize.Y - scroll.AbsoluteWindowSize.Y)
+	end
+	local function update()
+		local limit = range()
+		rail.Visible = limit > 1
+		if limit < 1 then
+			return
+		end
+		local ratio =
+			math.clamp(scroll.AbsoluteWindowSize.Y / math.max(1, scroll.AbsoluteCanvasSize.Y), 0.065, 1)
+		knob.Size = UDim2.fromScale(1, ratio)
+		knob.Position = UDim2.fromScale(0, math.clamp(scroll.CanvasPosition.Y / limit, 0, 1) * (1 - ratio))
+	end
+	for _, prop in { "AbsoluteCanvasSize", "AbsoluteWindowSize", "CanvasPosition" } do
+		scroll:GetPropertyChangedSignal(prop):Connect(update)
+	end
+	drag(win, rail, function(p)
+		local start = p.Y - knob.AbsolutePosition.Y
+		if start < 0 or start > knob.AbsoluteSize.Y then
+			start = knob.AbsoluteSize.Y / 2
+		end
+		local function set(v)
+			local pos = (v.Y - rail.AbsolutePosition.Y - start)
+				/ math.max(rail.AbsoluteSize.Y - knob.AbsoluteSize.Y, 1)
+			scroll.CanvasPosition = Vector2.new(0, math.clamp(pos, 0, 1) * range())
+		end
+		set(p)
+		return set
+	end, scroll)
+	for _, top in { true, false } do
+		local inset = if x == 0 then 11 else 0
+		local depth = if x == 0 then 24 elseif top then 12 else 47
+		local fade = panel(
+			parent,
+			if top then "FadeTop" else "FadeBottom",
+			x + inset,
+			if top then y else y + h - depth,
+			w - inset,
+			depth,
+			black
+		)
+		fade.ZIndex = 4
+		new("UIGradient", fade, { Rotation = if top then 90 else -90, Transparency = NumberSequence.new(0, 1) })
+	end
+	update()
+	return scroll
+end
 
-	if Phobia.EnabledBlur then
-		Phobia:CreateBlurModule(WindowFrame,Window.Signal);
-	end;
+local function placeDetail(self, page)
+	page = page or self.Current
+	if not page then
+		return
+	end
+	local scale = self.Scale.Scale
+	local w, h = page.Frame.Size.X.Offset, page.Frame.Size.Y.Offset
+	local screen = self.Root.AbsoluteSize
+	local left = 382 - (screen.X / 2 + self.Stage.Position.X.Offset) / scale
+	local top = 315 - (screen.Y / 2 + self.Stage.Position.Y.Offset) / scale
+	local right, bottom = left + screen.X / scale, top + screen.Y / scale
+	local slot = page.Slot or 0
+	local x, y = -w - 18 + (slot % 4) * 24, (math.floor(slot / 2) % 6) * 30
+	if slot % 2 == 1 and right > 780 + w + 5 then
+		x = 780 + (math.floor(slot / 2) % 4) * 24
+	end
+	if page.Position then
+		x, y = page.Position.X, page.Position.Y
+	elseif self.Mobile then
+		x, y = 382 - w / 2, 315 - h / 2
+	elseif x < left + 6 and right > 764 + w + 22 then
+		x = 780
+	end
+	x = math.clamp(x, left + 5, math.max(left + 5, right - w - 5))
+	y = math.clamp(y, top + 5, math.max(top + 5, bottom - h - 5))
+	page.Frame.Position = px(x + w / 2, y + h / 2)
+	page.Origin = Vector2.new(x, y)
+end
 
-	do
-		local Frame = Instance.new("Frame")
+local function fit(self, dragging)
+	local screen = self.Root.AbsoluteSize
+	if screen.X <= 0 or screen.Y <= 0 then
+		return
+	end
+	local mobile = screen.X / screen.Y < 1.18
+	self.Mobile = mobile
+	local open = self.Current ~= nil
+	self.Main.Visible = not (mobile and open)
+	-- The desktop reference is 730 x 604 at 1920 x 1013. Keep text readable in smaller viewports.
+	local reference = math.max(0.82, math.min(screen.X / 2008, screen.Y / 1056))
+	local scale = math.min(
+		reference * self.Zoom,
+		screen.X / 1440 * self.Zoom,
+		screen.Y / 720 * self.Zoom,
+		screen.X / 784,
+		(screen.Y - 45) / 630
+	)
+	if self._hud and not dragging then
+		self._hud:_fit()
+	end
+	if mobile then
+		scale = if open
+			then math.min(screen.X / 338, (screen.Y - 72) / 432, 1.55 * self.Zoom)
+			else math.min(screen.X / 784, (screen.Y - 72) / 630, 1.55 * self.Zoom)
+	end
+	scale = math.max(scale, 0.05)
+	local previous = self.Scale.Scale
+	if math.abs(scale - previous) > 0.0001 then
+		local offsets = {}
+		for _, scroll in self._scrolls do
+			offsets[scroll] = scroll.CanvasPosition.Y / previous
+		end
+		self.Scale.Scale = scale
+		for scroll, offset in offsets do
+			if offset > 0 then
+				scroll.CanvasPosition = Vector2.new(0, offset * scale)
+			end
+		end
+	end
+	local maxX = math.max(0, screen.X / 2 - 382 * scale - 5)
+	local maxY = math.max(0, screen.Y / 2 - 315 * scale - 5)
+	local dx = math.clamp(self.Offset.X, -maxX, maxX)
+	local dy = math.clamp(self.Offset.Y, -maxY, maxY)
+	if mobile and open then
+		dx, dy = 0, 0
+	end
+	self.Stage.Position = UDim2.new(0.5, dx, 0.5, dy)
+	for _, page in self._openPanels do
+		placeDetail(self, page)
+	end
+	if not dragging then
+		self:_accents()
+	end
+end
 
-		Frame.Parent = WindowFrame
-		Frame.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-		Frame.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		Frame.BorderSizePixel = 0
-		Frame.Size = UDim2.new(1, 0, 0, 50)
-		Frame.ZIndex = 7
-		Frame.BackgroundTransparency = 1;
+-- A reversed close follows the opening curve back to zero. A generation
+-- token prevents a closing callback from hiding a newly reopened window.
+local function bounce(win, target, scale, show, instant)
+	win._pops = win._pops or {}
+	local token = (win._pops[target] or 0) + 1
+	win._pops[target] = token
+	local duration = if instant or not win.Animations then 0 elseif show then 0.31 else 0.23
+	if show and not target.Visible then
+		scale.Scale = if duration > 0 then 0.06 else 1
+	end
+	if show then
+		target.Visible = true
+	end
+	local dir = if show then Enum.EasingDirection.Out else Enum.EasingDirection.In
+	TweenService
+		:Create(
+			scale,
+			TweenInfo.new(duration, Enum.EasingStyle.Back, dir),
+			{ Scale = if show then 1 else 0.06 }
+		)
+		:Play()
+	if not show then
+		local function hide()
+			if not win._dead and win._pops[target] == token then
+				target.Visible = false
+			end
+		end
+		if duration > 0 then
+			task.delay(duration, hide)
+		else
+			hide()
+		end
+	end
+end
 
-		Phobia.Drag(Frame , WindowFrame , 0.15)
+function Window:SetScale(zoom)
+	self.Zoom = math.clamp(zoom, 0.6, 1.6)
+	if self._zoom then
+		self._zoom:Set(self.Zoom, true)
+	end
+	fit(self)
+end
+function Window:_endBind(key)
+	local item = self._binding
+	if not item then
+		return
+	end
+	self._binding = nil
+	if key == Enum.KeyCode.Escape or not key or key == self.ToggleKey then
+		key = item.Key
+	end
+	if key == Enum.KeyCode.Backspace or key == Enum.KeyCode.Delete then
+		key = Enum.KeyCode.Unknown
+	end
+	item:SetKey(key)
+end
+function Window:_beginBind(item)
+	self:_endBind()
+	self._binding = item
+	item:_showKey(true)
+end
+local function releaseBlur(win)
+	if win._blur then
+		pcall(function()
+			win._blur:Destroy()
+		end)
+		win._blur = nil
+	end
+end
+
+function Window:_backdrop(instant)
+	local intensity = if self.Visible then self.Blur else 0
+	local duration = if instant or not self.Animations then 0 elseif intensity > 0 then 0.24 else 0.19
+	if not self._blur and intensity > 0 then
+		local okBlur, effect = pcall(function()
+			local b = new("BlurEffect", game:GetService("Lighting"), { Name = "PhobiaMenuBlur", Size = 0 })
+			b:GetPropertyChangedSignal("Size"):Connect(function()
+				if b.Size == 0 and (not self.Visible or self.Blur == 0) then
+					b.Enabled = false
+				end
+			end)
+			return b
+		end)
+		if okBlur and effect then
+			self._blur = effect
+		end
+	end
+	pcall(function()
+		if self._blurTween then
+			self._blurTween:Cancel()
+		end
+	end)
+	pcall(function()
+		if self._dimTween then
+			self._dimTween:Cancel()
+		end
+	end)
+	local transparency = if intensity > 0 then 0.78 else 1
+	if duration == 0 then
+		if self._blur then
+			pcall(function()
+				self._blur.Enabled = intensity > 0
+				self._blur.Size = intensity
+			end)
+		end
+		self._dim.BackgroundTransparency = transparency
+		return
+	end
+	if self._blur then
+		pcall(function()
+			self._blur.Enabled = intensity > 0 or self._blur.Size > 0
+			self._blurTween = tween(self._blur, { Size = intensity }, duration, Enum.EasingStyle.Sine)
+		end)
+	end
+	self._dimTween = tween(self._dim, { BackgroundTransparency = transparency }, duration)
+end
+
+function Window:SetBlur(amount)
+	if type(amount) ~= "number" or amount ~= amount then
+		return
+	end
+	self.Blur = math.clamp(amount, 0, 32)
+	if self._blurOption then
+		self._blurOption:Set(self.Blur, true)
+	end
+	self:_backdrop(true)
+end
+
+function Window:SetVisible(v)
+	self:_endBind()
+	self:_stopDrag()
+	v = v == true
+	if self.Visible == v then
+		return
+	end
+	local initial = self.Visible == nil
+	self.Visible = v
+	self:_backdrop(initial and not v)
+	if self._hud then
+		self._hud:_sync()
+	end
+	if not v then
+		local focused = UIS:GetFocusedTextBox()
+		if focused and focused:IsDescendantOf(self.Gui) then
+			focused:ReleaseFocus()
+		end
+		if self._dropdown then
+			self._dropdown:Expand(false, true)
+		end
+		for picker in self._pickers do
+			picker:Expand(false, true)
+		end
+	end
+	self.Reopen.Visible = not v and (UIS.TouchEnabled or self.ShowReopen)
+	if v then
+		fit(self)
+	else
+		self:_accents()
+	end
+	bounce(self, self.Stage, self.Pop, v, initial and not v)
+end
+function Window:Toggle()
+	self:SetVisible(not self.Visible)
+end
+function Window:Destroy()
+	if self._dead then
+		return
+	end
+	self._dead = true
+	releaseBlur(self)
+	for _, conn in self._connections do
+		conn:Disconnect()
+	end
+	self.Gui:Destroy()
+	self._drag = nil
+end
+
+function Window:_adopt(section)
+	self.Current = section
+	if not section then
+		return
+	end
+	self.Detail = section.Frame
+	self.DetailPop = section.Pop
+	self.DetailShadow = section.Shadow
+	self.DetailTitle = section.PanelTitle
+	self._headerGradient = section.Ink
+	self._gearIcon = section.GearIcon
+	self._bindIcon = section.BindIcon
+	if section.Bound then
+		self.BindPanel, self.BindCaption = section, section.BindCaption
+	end
+end
+
+function Window:_focus(section)
+	if not section.IsOpen then
+		return
+	end
+	local index = table.find(self._openPanels, section)
+	if index then
+		table.remove(self._openPanels, index)
+	end
+	table.insert(self._openPanels, section)
+	for i, page in self._openPanels do
+		page.Frame.ZIndex = i
+	end
+	self:_adopt(section)
+	self:_accents()
+end
+
+function Window:_ensurePanel(section)
+	if section.Frame then
+		return
+	end
+	local detail = panel(self._panelLayer, "Settings", 0, 0, 318, 432, black, 16)
+	detail.Visible = false
+	detail.Active = true
+	detail.AnchorPoint = Vector2.new(0.5, 0.5)
+	section.Frame = detail
+	section.Pop = new("UIScale", detail, { Scale = 1 })
+	section.Shadow = shadow(detail, 318, 432, 16)
+	section.Shadow.Visible = self.MainShadow.Visible
+	local top = panel(detail, "TitleBar", 0, 0, 318, 31, white, 9)
+	top.ZIndex = 2
+	local corner = top:FindFirstChildOfClass("UICorner")
+	pcall(function()
+		corner.BottomLeftRadius = UDim.new()
+		corner.BottomRightRadius = UDim.new()
+	end)
+	section.Ink = self:_paint(top, 0, 9)
+	section.Ink.Glow = glow(top, self.From, 9)
+	section.GearIcon = icon(top, "Gear", 6, 5, 21, textColor)
+	section.BindIcon = icon(top, "Bind", 6, 5, 21, textColor)
+	section.GearIcon.Visible = not section.Bound
+	section.BindIcon.Visible = section.Bound ~= nil
+	section.PanelTitle = label(top, section.Name, 32, 0, 254, 31, 20, white, Enum.TextXAlignment.Center)
+	section.Body.Parent = detail
+	local grip = button(top, "Drag", 0, 0, 282, 31)
+	drag(self, grip, function(start)
+		self:_focus(section)
+		local old = section.Origin
+		return function(pos)
+			local d = pos - start
+			section.Position = old + Vector2.new(d.X, d.Y) / self.Scale.Scale
+			placeDetail(self, section)
+		end
+	end, section.Scroll or false)
+	local close = button(top, "Close", 285, 0, 33, 31)
+	icon(close, "Close", 7, 6, 19, textColor)
+	close.Activated:Connect(function()
+		section:Close()
+	end)
+	table.insert(self._panels, section)
+	section.Slot = #self._panels - 1
+end
+
+function Window:_display(section)
+	if not section then
+		if self.Current then
+			self.Current:Close()
+		end
+		return
+	end
+	self:_endBind()
+	self:_stopDrag()
+	self:_ensurePanel(section)
+	local wasOpen = section.IsOpen
+	section.IsOpen = true
+	section.Body.Visible = true
+	self:_focus(section)
+	if not section.Scroll then
+		section.Frame.Size = px(298, 77)
+		section.Body.Size = px(298, 46)
+	end
+	section:_layout()
+	local width = section.Frame.Size.X.Offset
+	local top = section.Frame.TitleBar
+	top.Size = px(width, 31)
+	top.Close.Position = px(width - 33, 0)
+	top.Drag.Size = px(width - 36, 31)
+	section.PanelTitle.Size = px(width - 64, 31)
+	if not wasOpen then
+		bounce(self, section.Frame, section.Pop, true)
+	end
+	fit(self)
+end
+
+function Module:Close()
+	if not self.IsOpen then
+		return
+	end
+	local win = self.Window
+	if win._binding and (self.Bound == win._binding or win._binding.Module == self) then
+		win:_endBind()
+	end
+	win:_stopDrag()
+	if self._expanded then
+		self._expanded:Expand(false, true)
+	end
+	self.IsOpen = false
+	local index = table.find(win._openPanels, self)
+	if index then
+		table.remove(win._openPanels, index)
+	end
+	bounce(win, self.Frame, self.Pop, false)
+	if win.Current == self then
+		win:_adopt(win._openPanels[#win._openPanels])
+	end
+	fit(win)
+end
+
+function Window:_bindPanel(mod)
+	local page = mod._bindPanel
+	if page and page.IsOpen then
+		page:Close()
+		return
+	end
+	if not page then
+		page = self:Settings(mod.Name, mod.Id .. "@bind")
+		page.Bound = mod
+		mod._bindPanel = page
+		label(page.Body, "Бинд", 12, 0, 162, 46, 15, gray)
+		local bind = round(button(page.Body, "Capture", 233, 10, 54, 26), 6)
+		bind.BackgroundColor3 = muted
+		bind.BackgroundTransparency = 0
+		glow(bind, muted, 6)
+		page.BindCaption = label(bind, "None", 2, 0, 50, 26, 14, textColor, Enum.TextXAlignment.Center)
+		page.BindCaption.TextScaled = true
+		page.BindCaption.TextWrapped = false
+		new("UITextSizeConstraint", page.BindCaption, { MinTextSize = 8, MaxTextSize = 16 })
+		bind.Activated:Connect(function()
+			self:_focus(page)
+			self:_beginBind(mod)
+		end)
+	end
+	self:_display(page)
+	mod:_showKey(false)
+end
+
+local function positionCard(card, index)
+	card.Position = px(14 + index % 2 * 259, 16 + math.floor(index / 2) * 77)
+end
+
+function Window:_layout(reset)
+	local query = lower(self.SearchBox.Text):match("^%s*(.-)%s*$")
+	local n = 0
+	for _, cat in self.Categories do
+		local selected = if self._page then self._page == cat.Name else cat == self.Selected and query == ""
+		if cat.Selected ~= selected then
+			cat.Selected = selected
+			cat:_highlight()
+		end
+		for _, mod in cat.Modules do
+			local match = not self._page
+				and (if query == "" then cat == self.Selected else mod._index:find(query, 1, true) ~= nil)
+			mod.Card.Visible = match
+			if match then
+				positionCard(mod.Card, n)
+				n += 1
+			end
+		end
+	end
+	local profiles = self._page == "Configs"
+	local themes = self._page == "Themes"
+	if self.Create then
+		self.Create.Visible = profiles
+	end
+	local searchWidth = if profiles then 343 else 454
+	self.Main.Search.Size = px(searchWidth, 35)
+	self.Main.Search.Clear.Position = px(searchWidth - 36, 0)
+	self.SearchBox.Size = px(searchWidth - (if self.Main.Search.Clear.Visible then 73 else 45), 35)
+	for _, tile in self._tiles do
+		local match = self._page == tile.Page and (query == "" or tile.Index:find(query, 1, true) ~= nil)
+		tile.Frame.Visible = match
+		if match then
+			tile.Frame.Position = if themes
+				then px(12 + n % 3 * 174, 16 + math.floor(n / 3) * 79.5)
+				else px(12, 16 + n * 66)
+			n += 1
+		end
+	end
+	self.Empty.Visible = n == 0 and (not profiles or query ~= "")
+	if self.NavFade then
+		self.NavFade.Visible = not (self.Selected and self.Selected.Name == "Items" and not self._page)
+	end
+	self.Grid.CanvasSize = px(
+		0,
+		if themes
+			then math.ceil(n / 3) * 79.5 + 19
+			elseif profiles then n * 66 + 19
+			else math.ceil(n / 2) * 77 + 18
+	)
+	if reset then
+		self.Grid.CanvasPosition = Vector2.zero
+	end
+	self:_accents()
+end
+function Window:Search(value)
+	self.SearchBox.Text = value or ""
+end
+function Window:Select(cat)
+	if type(cat) == "string" then
+		cat = assert(self._cats[cat], "Unknown category")
+	end
+	assert(cat and cat.Window == self, "Expected a category of this window")
+	if cat.Action then
+		call(cat.Action, self)
+		return
+	end
+	self._page = nil
+	self.Selected = cat
+	self:Search("")
+	self:_layout(true)
+	self:_enterGrid()
+end
+
+function Window:_enterGrid()
+	if not self.Animations then
+		return
+	end
+	self.Grid.Position = px(212, 84)
+	tween(self.Grid, { Position = px(212, 74) }, 0.19, Enum.EasingStyle.Cubic)
+end
+
+local function containsPoint(obj, position)
+	local origin, size = obj.AbsolutePosition, obj.AbsoluteSize
+	return position.X >= origin.X
+		and position.X <= origin.X + size.X
+		and position.Y >= origin.Y
+		and position.Y <= origin.Y + size.Y
+end
+
+-- Try the executor's UI container, then CoreGui, then the regular client GUI.
+-- Test the actual assignment: a readable CoreGui may still reject parenting.
+local function mountGui(gui, parent)
+	if parent then
+		gui.Parent = parent
+		return
+	end
+	if type(gethui) == "function" then
+		local ok, container = pcall(gethui)
+		if ok and container and pcall(function()
+			gui.Parent = container
+		end) then
+			return
+		end
+	end
+	local mounted = pcall(function()
+		gui.Parent = game:GetService("CoreGui")
+		assert(gui.Parent ~= nil, "CoreGui unavailable")
+	end)
+	if mounted then
+		return
+	end
+	local player = Players.LocalPlayer
+	while not player do
+		Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+		player = Players.LocalPlayer
+	end
+	gui.Parent = player:WaitForChild("PlayerGui")
+end
+
+function Phobia.new(options)
+	local o = options or {}
+	local self = setmetatable({
+		Categories = {},
+		_cats = {},
+		_connections = {},
+		_live = {},
+		_palettes = {},
+		_panels = {},
+		_openPanels = {},
+		_pickers = {},
+		_generation = 0,
+		_phase = 0,
+		_elapsed = 0,
+		ColorMode = "Theme",
+		ColorSpeed = 1,
+		Fixed = o.From or rgb(84, 51, 255),
+		FadeFrom = o.From or rgb(84, 51, 255),
+		FadeTo = o.To or rgb(0, 255, 255),
+		Animations = o.Animations ~= false,
+		Blur = if o.Blur == false then 0 else math.clamp(o.Blur or 16, 0, 32),
+		_bindings = {},
+		_values = {},
+		_tiles = {},
+		_scrolls = {},
+		_navY = 78,
+		_group = false,
+		Offset = Vector2.zero,
+		Zoom = o.Scale or 1,
+		ToggleKey = o.ToggleKey or Enum.KeyCode.RightShift,
+		ShowReopen = o.ShowReopen == true,
+		Author = o.Author or (Players.LocalPlayer and Players.LocalPlayer.Name) or "Player",
+	}, Window)
+	self:SetTheme(o.From or rgb(84, 51, 255), o.To or rgb(0, 255, 255))
+	local gui = new("ScreenGui", nil, {
+		Name = o.Name or "PhobiaUI",
+		IgnoreGuiInset = true,
+		ResetOnSpawn = false,
+		DisplayOrder = o.DisplayOrder or 50,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	})
+	local ok, err = pcall(function()
+		mountGui(gui, o.Parent)
+		prepareSheet()
+	end)
+	if not ok then
+		gui:Destroy()
+		releaseSheet()
+		error("[Phobia] Could not create client UI: " .. tostring(err), 2)
+	end
+	pcall(function()
+		gui:SetAttribute("PhobiaUI", true)
+	end)
+	self.Gui = gui
+	windows += 1
+	self.IconMode = if spriteContent then "EditableImage" else "Scanlines"
+	pcall(function()
+		gui:SetAttribute("IconMode", self.IconMode)
+	end)
+	pcall(function()
+	gui.Destroying:Connect(function()
+		releaseBlur(self)
+		table.clear(self._live)
+		windows -= 1
+		releaseSheet()
+		for _, conn in self._connections do
+			conn:Disconnect()
+		end
+		self._dead = true
+		self._drag = nil
+	end)
+	end)
+	-- The attribute keeps unrelated GUIs with the same name intact. Destroying
+	-- an older window also disconnects its input/render listeners across reloads.
+	if o.ReplaceExisting then
+		for _, sibling in gui.Parent:GetChildren() do
+			if sibling ~= gui and sibling.Name == gui.Name and sibling:IsA("ScreenGui") then
+				sibling:Destroy()
+			end
+		end
+	end
+	local root = panel(gui, "Root", 0, 0, 0, 0)
+	root.Size = full
+	self.Root = root
+	self._dim = panel(root, "Dim", 0, 0, 0, 0, rgb(5, 6, 9))
+	self._dim.BackgroundTransparency = 1
+	self._dim.Size = full
+	local motion = panel(root, "Motion", 0, 0, 0, 0)
+	motion.Size = full
+	motion.AnchorPoint = Vector2.new(0.5, 0.5)
+	motion.Position = UDim2.fromScale(0.5, 0.5)
+	self.Pop = new("UIScale", motion, { Scale = 1 })
+	self.Shift = panel(motion, "Shift", 0, 0, 0, 0)
+	self.Shift.Size = full
+	local stage = panel(self.Shift, "Workspace", 0, 0, 764, 630)
+	stage.AnchorPoint = Vector2.new(0.5, 0.5)
+	self.Stage = stage
+	stage.Visible = false
+	self.Scale = new("UIScale", stage, { Scale = 1 })
+	local main = panel(stage, "Window", 0, 0, 764, 630, black, 16)
+	main.Active = true
+	self.Main = main
+	self.MainShadow = shadow(main, 764, 630, 16)
+	panel(main, "Divider", 211, 0, 1.4, 630, line)
+	panel(main, "Divider", 212, 73, 551, 1.4, line)
+	local brand = button(main, "Drag", 0, 0, 211, 74)
+	local title = o.Title or "Phobia"
+	if o.Logo ~= false then
+		local logo = panel(brand, "Logo", 10, 9, 56, 56, white, 10)
+		self._brandGradient = self:_paint(logo, 0.02, 10)
+		self._brandGradient.Glow = glow(logo, self.From, 10)
+		icon(logo, "Logo", 2, 2, 52, white)
+		label(brand, title, 75, 0, 132, 72, 22)
+	else
+		label(brand, title, 10, 0, 191, 74, 22, textColor, Enum.TextXAlignment.Center)
+	end
+	local function move(p)
+		local old = self.Offset
+		return function(q)
+			local d = q - p
+			self.Offset = old + Vector2.new(d.X, d.Y)
+			fit(self, true)
+			self.Offset = Vector2.new(self.Stage.Position.X.Offset, self.Stage.Position.Y.Offset)
+		end
+	end
+	drag(self, brand, move, false)
+	local search = panel(main, "Search", 224, 19, 454, 35, black, 8)
+	local outline = border(search)
+	icon(search, "Search", 5, 5, 25, textColor)
+	self.SearchBox = field(search, "Query", 34, 0, 409, 35, 15, o.Placeholder or "Поиск")
+	local clear = button(search, "Clear", 418, 0, 35, 35)
+	clear.Visible = false
+	icon(clear, "Close", 10, 10, 15, gray)
+	clear.Activated:Connect(function()
+		self:Search("")
+	end)
+	self.SearchBox.Focused:Connect(function()
+		tween(outline, { Color = self.From })
+	end)
+	self.SearchBox.FocusLost:Connect(function()
+		tween(outline, { Color = line })
+	end)
+	self.SearchBox:GetPropertyChangedSignal("Text"):Connect(function()
+		clear.Visible = self.SearchBox.Text ~= ""
+		self:_layout(true)
+	end)
+	local folder = button(main, "Profiles", 683, 15, 34, 44)
+	icon(folder, "Folder", 5, 10, 25)
+	local gear = button(main, "Settings", 719, 15, 36, 44)
+	icon(gear, "Visual", 2, 9, 25)
+	self.Grid = scroller(self, main, 212, 74, 537, 555, 743, 16)
+	self.Empty =
+		label(main, "Ничего не найдено", 225, 297, 500, 40, 17, gray, Enum.TextXAlignment.Center)
+	self.Nav = new("ScrollingFrame", main, {
+		Name = "Categories",
+		Position = px(0, 74),
+		Size = px(211, 504),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		ScrollBarThickness = 0,
+		CanvasSize = UDim2.new(),
+		ElasticBehavior = Enum.ElasticBehavior.Never,
+		ScrollingDirection = Enum.ScrollingDirection.Y,
+	})
+	table.insert(self._scrolls, self.Nav)
+	local veil = panel(main, "NavFade", 10, 545, 191, 34, black)
+	self.NavFade = veil
+	veil.ZIndex = 2
+	new("UIGradient", veil, { Rotation = 90, Transparency = NumberSequence.new(1, 0) })
+	local exit = button(main, "Hide", 10, 581, 188, 43)
+	icon(exit, "Exit", 2, 5, 33)
+	local exitText = label(exit, o.ExitText or "Выйти", 40, 0, 140, 43, 16, gray)
+	hover(exit, exitText, "TextColor3", gray, white)
+	exit.Activated:Connect(function()
+		self:SetVisible(false)
+	end)
+	local reopen = round(button(root, "Reopen", 12, 0, 42, 42), 10)
+	reopen.Position = UDim2.new(0, 12, 0.5, -21)
+	reopen.BackgroundTransparency = 0
+	reopen.BackgroundColor3 = white
+	self._reopenInk = self:_paint(reopen, 0, 10)
+	icon(reopen, "Logo", 1, 1, 40, white)
+	reopen.Activated:Connect(function()
+		self:SetVisible(true)
+	end)
+	self.Reopen = reopen
+	self._panelLayer = panel(stage, "MiniWindows", 0, 0, 764, 630)
+	self._panelLayer.ZIndex = 4
+	self.Detail = panel(self._panelLayer, "Inactive", 0, 0, 318, 432)
+	self.Detail.Visible = false
+	self:_listen(UIS.InputChanged, function(input)
+		local d = self._drag
+		if
+			d
+			and (
+				input == d.input
+				or (d.input.UserInputType == mouse and input.UserInputType == Enum.UserInputType.MouseMovement)
+			)
+		then
+			d.move(input.Position)
+		end
+	end)
+	self:_listen(UIS.InputEnded, function(input)
+		local d = self._drag
+		if d and (input == d.input or (d.input.UserInputType == mouse and input.UserInputType == mouse)) then
+			self:_stopDrag()
+		end
+	end)
+	self:_listen(UIS.InputBegan, function(input, processed)
+		if self.Visible and (input.UserInputType == mouse or input.UserInputType == touch) then
+			local palette
+			for picker in self._pickers do
+				if
+					containsPoint(picker._content, input.Position)
+					and (not palette or picker._content.ZIndex > palette._content.ZIndex)
+				then
+					palette = picker
+				end
+			end
+			if palette then
+				self:_focus(palette.Module)
+			else
+				for i = #self._openPanels, 1, -1 do
+					local page = self._openPanels[i]
+					if containsPoint(page.Frame, input.Position) then
+						self:_focus(page)
+						break
+					end
+				end
+			end
+		end
+		local list = self._dropdown
+		if
+			list
+			and (input.UserInputType == mouse or input.UserInputType == touch or input.UserInputType == Enum.UserInputType.MouseButton2)
+			and not containsPoint(list._head, input.Position)
+			and not containsPoint(list._content, input.Position)
+		then
+			list:Expand(false, true)
+		end
+		if UIS:GetFocusedTextBox() or input.UserInputType ~= Enum.UserInputType.Keyboard then
+			return
+		end
+		local key = input.KeyCode
+		if key == Enum.KeyCode.Unknown then
+			return
+		end
+		if self._binding then
+			self:_endBind(key)
+			return
+		end
+		if key == self.ToggleKey then
+			self:Toggle()
+			return
+		end
+		if self.Visible and key == Enum.KeyCode.Escape and self.Current then
+			if self.Current._expanded then
+				self.Current._expanded:Expand(false)
+			else
+				self:_display(nil)
+			end
+			return
+		end
+		if processed then
+			return
+		end
+		if
+			key == Enum.KeyCode.F
+			and UIS:IsKeyDown(Enum.KeyCode.LeftControl)
+			and stage.Visible
+			and main.Visible
+		then
+			self.SearchBox:CaptureFocus()
+			return
+		end
+		for _, item in self._bindings do
+			if item.Key == key then
+				item:_fire()
+			end
+		end
+	end)
+	root:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+		fit(self)
+	end)
+	self:SetVisible(o.Visible ~= false)
+	self:_tools(folder, gear)
+	self:_listen(game:GetService("RunService").RenderStepped, function(dt)
+		self:_advance(dt)
+	end)
+	return self
+end
+
+function Window:Category(name, iconName, group, action)
+	assert(not self._cats[name], "Duplicate category " .. name)
+	local cat = setmetatable({ Window = self, Name = name, Modules = {}, Action = action }, Category)
+	local y = self._navY - 74
+	if group and group ~= self._group then
+		self._group = group
+		label(self.Nav, group, 12, y, 190, 28, 12, gray)
+		y += 31
+	end
+	local btn = round(button(self.Nav, name, 10, y, 188, 45), 9)
+	cat.Mask = panel(btn, "Reveal", 0, 0, 0, 45)
+	cat.Mask.ClipsDescendants = true
+	cat.Active = panel(cat.Mask, "Selected", 0, 0, 188, 45, white, 9)
+	cat.Light = glow(btn, self.From, 9)
+	cat.Gradient = self:_paint(cat.Active, 0.015, 9)
+	cat.Gradient.Glow = cat.Light
+	-- Slide a soft edge over the full-size fill so its colours stay in place.
+	local veil = panel(cat.Active, "Veil", 0, 0, 188, 45, black, 9)
+	cat.Sweep = new("UIGradient", veil, {
+		Offset = Vector2.new(-0.63, 0),
+		Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 1),
+			NumberSequenceKeypoint.new(0.37, 1),
+			NumberSequenceKeypoint.new(0.44, 0.84),
+			NumberSequenceKeypoint.new(0.56, 0.16),
+			NumberSequenceKeypoint.new(0.63, 0),
+			NumberSequenceKeypoint.new(1, 0),
+		}),
+	})
+	cat.Active.Visible = false
+	cat.Icon = icon(btn, iconName or name, 6, 8, 29, gray)
+	if cat.Icon.ClassName ~= "ImageLabel" then
+		-- The fallback glyph consists of several strips. Reveal them together.
+		cat.IconMask = panel(btn, "IconReveal", 6, 8, 0, 29)
+		cat.IconMask.ClipsDescendants = true
+		cat.SelectedIcon = icon(cat.IconMask, iconName or name, 0, 0, 29, textColor)
+	end
+	cat.Caption = label(btn, name, 44, 0, 140, 45, 16, gray)
+	cat.Button = btn
+	btn.Activated:Connect(function()
+		self:Select(cat)
+	end)
+	btn.MouseEnter:Connect(function()
+		cat.Hovered = true
+		cat:_highlight()
+	end)
+	btn.MouseLeave:Connect(function()
+		cat.Hovered = false
+		cat:_highlight()
+	end)
+	self._navY = y + 74 + 52
+	self.Nav.CanvasSize = px(0, y + 45)
+	self._cats[name] = cat
+	table.insert(self.Categories, cat)
+	if not action then
+		self.Selected = self.Selected or cat
+	end
+	self:_layout(false)
+	return cat
+end
+
+function Category:_highlight()
+	local lit = self.Selected or self.Hovered == true
+	local state = if self.Selected then "selected" elseif lit then "hover" else "idle"
+	if self._state == state then
+		return
+	end
+	local initial = self._state == nil
+	self._state = state
+	local animate = self.Window.Animations and not initial
+	local fade = if animate then 0.16 else 0
+	local target = if lit then 0.63 else -0.63
+	local distance = math.abs(target - self.Sweep.Offset.X) / 1.26
+	local duration = if animate then (if lit then 0.29 else 0.21) * math.sqrt(distance) else 0
+	self._serial = (self._serial or 0) + 1
+	local stamp = self._serial
+	if lit then
+		self.Mask.Size = px(188, 45)
+		self.Active.Visible = true
+		local win = self.Window
+		if win.Visible and win.Main.Visible and not win._live[self.Gradient] then
+			win._live[self.Gradient] = true
+			win:_updateInk(self.Gradient)
+		end
+	end
+	tween(self.Sweep, { Offset = Vector2.new(target, 0) }, duration, Enum.EasingStyle.Sine)
+	tween(self.Active, { BackgroundTransparency = if self.Selected then 0 elseif lit then 0.28 else 0.5 }, fade)
+	local tint = if lit then textColor else gray
+	tween(self.Caption, { TextColor3 = tint }, fade)
+	if self.IconMask then
+		tween(self.IconMask, { Size = px(if lit then 29 else 0, 29) }, fade)
+	else
+		tween(self.Icon, { ImageColor3 = tint }, fade)
+	end
+	for i, edge in self.Light do
+		local strength = if self.Selected then 1 elseif lit then 0.45 else 0
+		tween(edge, { Transparency = 1 - strength * (0.08 - i * 0.014) }, fade)
+	end
+	if not lit then
+		local function hide()
+			if not self.Window._dead and stamp == self._serial then
+				self.Active.Visible = false
+				self.Mask.Size = px(0, 45)
+				self.Window._live[self.Gradient] = nil
+			end
+		end
+		if duration > 0 then
+			task.delay(duration, hide)
+		else
+			hide()
+		end
+	end
+end
+
+local function section(win, name, id)
+	local s =
+		setmetatable({ Window = win, Name = name, Id = id, Controls = {}, Key = Enum.KeyCode.Unknown }, Module)
+	s.Body = panel(win._panelLayer, name, 0, 31, 318, 400)
+	s.Body.Visible = false
+	return s
+end
+function Module:_layout()
+	if not self.Scroll or not self.IsOpen then
+		return
+	end
+	local y = 14
+	local first
+	for _, ctrl in self.Controls do
+		ctrl.Row.Visible = ctrl.Visible
+		if ctrl.Visible then
+			first = first or ctrl
+			ctrl.Row.Position = px(0, y)
+			y += ctrl.Row.Size.Y.Offset
+		end
+	end
+	local compact = y + 18 <= 400
+	local height = if compact then y - 10 else 400
+	local width = if compact then 298 else 318
+	self.Frame.Size = px(width, height + 31)
+	self.Body.Size = px(width, height)
+	self.Body.Position = px(0, 31)
+	local startsWithList = first and (first.Kind == "Dropdown" or first.Kind == "Multi")
+	local inset = if compact or startsWithList then 14 else 0
+	self.Scroll.Position = px(0, -inset)
+	self.Scroll.Size = px(292, height + inset)
+	if compact then
+		self.Scroll.CanvasSize = px(0, height + 14)
+		self.Scroll.CanvasPosition = Vector2.zero
+	else
+		self.Scroll.CanvasSize = px(0, y + 18)
+	end
+	self.Body.Track.Visible = not compact
+	self.Body.FadeTop.Visible = not compact and not startsWithList
+	self.Body.FadeBottom.Visible = not compact
+	local top = self.Frame.TitleBar
+	top.Size = px(width, 31)
+	top.Close.Position = px(width - 33, 0)
+	top.Drag.Size = px(width - 36, 31)
+	self.PanelTitle.Size = px(width - 64, 31)
+	placeDetail(self.Window, self)
+end
+function Module:Open()
+	self.Window:_display(self)
+end
+function Module:Get()
+	return self.Enabled
+end
+function Module:Set(v, silent)
+	v = v == true
+	if self.Enabled == v then
+		return
+	end
+	self.Enabled = v
+	local win = self.Window
+	if win._hud then
+		win._hud._dirty = true
+	end
+	if v and win.Visible and win.Main.Visible and self.Card.Visible then
+		win._live[self.Gradient] = true
+		win:_updateInk(self.Gradient)
+	else
+		win._live[self.Gradient] = nil
+	end
+	tween(
+		self.Highlight,
+		{ BackgroundTransparency = if v then 0 else 1 },
+		if self.Window.Animations then 0.16 else 0
+	)
+	self.Outline.Enabled = not v
+	if not silent then
+		call(self.Callback, v, self)
+	end
+end
+function Module:Toggle()
+	self:Set(not self.Enabled)
+end
+function Module:_fire()
+	self:Toggle()
+end
+function Module:_showKey(waiting)
+	local win = self.Window
+	if self._bindPanel then
+		self._bindPanel.BindCaption.Text = if waiting
+			then "..."
+			elseif self.Key == Enum.KeyCode.Unknown then "None"
+			else self.Key.Name
+	end
+end
+function Module:SetKey(key)
+	if self.Window._hud then
+		self.Window._hud._dirty = true
+	end
+	self.Key = key or Enum.KeyCode.Unknown
+	self:_showKey(false)
+end
+function Module:_title()
+	local x = 10 + math.min(self.Title.TextBounds.X / math.max(0.01, self.Window.Scale.Scale), 165) + 8
+	local max = 245 - 8 - self.BindButton.Size.X.Offset - (if self.Gear.Visible then 21 else 0)
+	x = math.min(x, max)
+	self.Title.Size = px(math.min(165, max - 17), 24)
+	self.Gear.Position = px(x, 3)
+	self.BindButton.Position = px(x + (if self.Gear.Visible then 21 else 0), 3)
+end
+
+function Category:Module(o)
+	local win = self.Window
+	local mod = section(win, o.Name, o.Id or (self.Name .. "/" .. o.Name))
+	assert(not win._values[mod.Id], "Duplicate id " .. mod.Id)
+	mod.Callback = o.Callback
+	mod.Enabled = o.Enabled == true
+	mod._index = lower(o.Name .. " " .. (o.Description or "") .. " " .. self.Name)
+	local card = panel(win.Grid, o.Name, 0, 0, 245, 62, black, 9)
+	mod.Card = card
+	mod.Outline = border(card)
+	mod.Outline.Enabled = not mod.Enabled
+	local hi = panel(card, "Highlight", 0, 0, 245, 62, white, 9)
+	mod.Gradient = win:_paint(hi, #self.Modules * 0.085, 9)
+	hi.BackgroundTransparency = if mod.Enabled then 0 else 1
+	mod.Highlight = hi
+	mod.Title = label(card, o.Name, 10, 3, 165, 24, 18)
+	if utf8.len(o.Name) > 13 then
+		mod.Title.TextTruncate = Enum.TextTruncate.None
+		mod.Title.TextScaled = true
+		mod.Title.TextWrapped = false
+		new("UITextSizeConstraint", mod.Title, { MinTextSize = 10, MaxTextSize = 20 })
+	end
+	local desc = label(card, o.Description or "", 10, 27, 227, 32, 11.8)
+	desc.TextWrapped = true
+	desc.TextYAlignment = Enum.TextYAlignment.Top
+	local click = button(card, "Switch", 0, 0, 245, 62)
+
+	click.Activated:Connect(function()
+		mod:Toggle()
+	end)
+	click.MouseButton2Click:Connect(function()
+		if #mod.Controls > 0 then
+			if mod.IsOpen then
+				mod:Close()
+			else
+				mod:Open()
+			end
+		end
+	end)
+	click.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton3 then
+			win:_bindPanel(mod)
+		end
+	end)
+	mod.Gear = button(card, "Configure", 0, 3, 21, 23)
+	icon(mod.Gear, "Gear", 1, 3, 17, textColor)
+	mod.Gear.Visible = false
+	mod.Gear.Activated:Connect(function()
+		if mod.IsOpen then
+			mod:Close()
+		else
+			mod:Open()
+		end
+	end)
+	mod.BindButton = button(card, "BindKey", 0, 3, 21, 23)
+	mod.Clip = icon(mod.BindButton, "Bind", 1, 3, 17, textColor)
+
+	mod.BindButton.Activated:Connect(function()
+		win:_bindPanel(mod)
+	end)
+	mod.Title:GetPropertyChangedSignal("TextBounds"):Connect(function()
+		mod:_title()
+	end)
+	win.Scale:GetPropertyChangedSignal("Scale"):Connect(function()
+		mod:_title()
+	end)
+	mod:SetKey(o.Key)
+	mod:_title()
+	table.insert(win._bindings, mod)
+	win._values[mod.Id] = mod
+	table.insert(self.Modules, mod)
+	-- Appending to one category cannot move existing cards unless search merges categories.
+	if win._page then
+		card.Visible = false
+	elseif win.SearchBox.Text ~= "" then
+		win:_layout(false)
+	elseif win.Selected == self then
+		local count = #self.Modules
+		positionCard(card, count - 1)
+		win.Grid.CanvasSize = px(0, math.ceil(count / 2) * 77 + 18)
+		win.Empty.Visible = false
+		if mod.Enabled and win.Visible and win.Main.Visible then
+			win._live[mod.Gradient] = true
+		end
+	else
+		card.Visible = false
+	end
+	return mod
+end
+
+-- Settings rows share a single value API. Each row owns its height, including open lists.
+local function addRow(mod, kind, o, height)
+	local win = mod.Window
+	if not mod.Scroll then
+		mod.Scroll = scroller(win, mod.Body, 0, 0, 292, 400, 297, 13)
+		if mod.Gear then
+			mod.Gear.Visible = true
+			mod:_title()
+		end
+	end
+	local row = panel(mod.Scroll, o.Name, 0, 0, 292, height)
+	local ctrl = setmetatable({
+		Kind = kind,
+		Name = o.Name,
+		Id = o.Id or (mod.Id .. "/" .. o.Name),
+		Visible = true,
+		Module = mod,
+		Window = win,
+		Row = row,
+		Callback = o.Callback,
+	}, Control)
+	if kind ~= "Section" and kind ~= "Button" then
+		assert(not win._values[ctrl.Id], "Duplicate id " .. ctrl.Id)
+		win._values[ctrl.Id] = ctrl
+	end
+	table.insert(mod.Controls, ctrl)
+	mod:_layout()
+	return ctrl
+end
+function Control:SetVisible(v)
+	if self.Visible == v then
+		return self
+	end
+	if not v and self.Expanded then
+		self:Expand(false, true)
+	end
+	self.Visible = v
+	self.Row.Visible = v
+	self.Module:_layout()
+	return self
+end
+-- Dependencies also update during silent changes and profile restoration.
+function Control:ShowWhen(source, expected)
+	assert(source.Module == self.Module and source ~= self, "Expected a different control in this panel")
+	local function update()
+		local current = source:Get()
+		if type(expected) == "function" then
+			self:SetVisible(expected(current) == true)
+		elseif source.Kind == "Multi" then
+			self:SetVisible(table.find(current, expected) ~= nil)
+		else
+			self:SetVisible(current == expected)
+		end
+	end
+	source._watch = source._watch or {}
+	table.insert(source._watch, update)
+	update()
+	return self
+end
+function Control:Expand(open, instant)
+	assert(self._content, "Expected a dropdown or color picker")
+	if open == self.Expanded or (open and not self.Visible) then
+		return
+	end
+	local mod = self.Module
+	if open and not mod.IsOpen then
+		mod:Open()
+	end
+	if open and mod._expanded then
+		mod._expanded:Expand(false, true)
+	end
+	if open and self._build then
+		self._build()
+		self._build = nil
+		self._draw(self.Value)
+	end
+	self.Expanded = open
+	mod._expanded = if open then self else nil
+	self:_float(open, instant)
+end
+function Control:Get()
+	if self.Kind == "Keybind" then
+		return self.Key
+	end
+	if self.Kind == "Multi" then
+		return table.clone(self.Value)
+	end
+	return self.Value
+end
+function Control:Set(v, silent)
+	if self.Kind == "Keybind" then
+		self:SetKey(v)
+		return
+	end
+	if not self._draw then
+		return
+	end
+	if self._normalize then
+		v = self._normalize(v)
+	end
+	if v == nil or self.Value == v then
+		return
+	end
+	self.Value = v
+	local hud = self.Window._hud
+	if hud and hud.Elements == self then
+		hud._dirty = true
+	end
+	self._draw(v)
+	if self._watch then
+		for _, update in self._watch do
+			update()
+		end
+	end
+	if not silent then
+		if self.Opacity ~= nil then
+			call(self.Callback, self:Get(), self, self.Opacity)
+		else
+			call(self.Callback, self:Get(), self)
+		end
+	end
+end
+local center, right = Enum.TextXAlignment.Center, Enum.TextXAlignment.Right
+local function pill(ctrl, win, x, y, w, h, caption)
+	local parent = ctrl.Row
+	local box = round(button(parent, "Action", x, y, w, h), 5)
+	box.BackgroundColor3 = white
+	box.BackgroundTransparency = 0
+	win:_paint(box, 0, 5, ctrl)
+	hover(box, box, "BackgroundColor3", white, rgb(214, 221, 243))
+	return box, label(box, caption, 5, 0, w - 10, h, 14, textColor, center)
+end
+function Module:Section(name)
+	local ctrl = addRow(self, "Section", { Name = name }, 38)
+	panel(ctrl.Row, "Line", 12, 19, 272, 1, line)
+	local box = panel(ctrl.Row, "Caption", 148, 19, 0, 30, black)
+	box.AnchorPoint = Vector2.new(0.5, 0.5)
+	box.AutomaticSize = Enum.AutomaticSize.X
+	local title = label(box, "  " .. name .. "  ", 0, 0, 0, 30, 15, white, center)
+	title.TextTruncate = Enum.TextTruncate.None
+	title.AutomaticSize = Enum.AutomaticSize.X
+	self.Window:_paint(title, 0, nil, ctrl, math.clamp(utf8.len(name) * 0.043, 0.34, 0.9))
+	return ctrl
+end
+function Module:Switch(o)
+	local h = o.Height or 42
+	local ctrl = addRow(self, "Switch", o, h)
+	local caption = label(ctrl.Row, o.Name, 12, if h > 50 then -2 else 0, 223, h, 14, gray)
+	caption.TextWrapped = true
+	local surface = panel(ctrl.Row, "Track", 247, if h > 50 then h / 2 - 19 else h / 2 - 10, 39, 20, muted, 10)
+	local on = panel(surface, "On", 0, 0, 39, 20, white, 10)
+	local ink = self.Window:_paint(on, 0.5, 10, ctrl)
+	local ball = panel(surface, "Knob", 2, 2, 16, 16, textColor, 8)
+	local hit = button(ctrl.Row, "Toggle", 4, 0, 286, h)
+	ink.Glow = glow(surface, muted, 10)
+	ctrl._normalize = function(v)
+		return v == true
+	end
+	ctrl._draw = function(value)
+		self.Window:_updateInk(ink)
+		local pos = px(if value then 21 else 2, 2)
+		if ctrl._ready and self.Window.Animations then
+			tween(ball, { Position = pos }, 0.2, Enum.EasingStyle.Back)
+			tween(on, { BackgroundTransparency = if value then 0 else 1 })
+		else
+			ball.Position = pos
+			on.BackgroundTransparency = if value then 0 else 1
+		end
+	end
+	hit.Activated:Connect(function()
+		ctrl:Set(not ctrl.Value)
+	end)
+	ctrl:Set(o.Default == true, true)
+	ctrl._ready = true
+	return ctrl
+end
+function Module:Slider(o)
+	local min, max, step = o.Min or 0, o.Max or 100, o.Step or 1
+	assert(max > min and step > 0, "Invalid slider bounds")
+	local ctrl = addRow(self, "Slider", o, 69)
+	label(ctrl.Row, o.Name, 12, 0, 274, 24, 14, gray)
+	local bg = panel(ctrl.Row, "Track", 12, 29, 274, 8, muted, 4)
+	local bar = panel(bg, "Fill", 0, 0, 0, 8, white, 4)
+	self.Window:_paint(bar, 0, nil, ctrl, 0.5)
+	local knob = panel(bg, "Thumb", 0, 4, 16, 16, white, 8)
+	knob.AnchorPoint = Vector2.new(0.5, 0.5)
+	local hit = button(ctrl.Row, "Drag", 5, 18, 288, 30)
+	hover(hit, knob, "Size", px(16, 16), px(19, 19))
+	local digits = 0
+	while digits < 6 and math.abs(step * 10 ^ digits - math.round(step * 10 ^ digits)) > 0.000001 do
+		digits += 1
+	end
+	local function format(value)
+		return string.format("%." .. digits .. "f", value) .. (o.Suffix or "")
+	end
+	label(ctrl.Row, format(min), 12, 43, 78, 18, 12, gray)
+	local output = label(ctrl.Row, "", 86, 43, 127, 18, 12, textColor, center)
+	label(ctrl.Row, format(max), 207, 43, 79, 18, 12, gray, right)
+	ctrl._normalize = function(v)
+		if type(v) ~= "number" or v ~= v then
+			return nil
+		end
+		return math.clamp(min + math.round((v - min) / step) * step, min, max)
+	end
+	ctrl._draw = function(v)
+		local ratio = (v - min) / (max - min)
+		bar.Size = UDim2.fromScale(ratio, 1)
+		knob.Position = UDim2.fromScale(ratio, 0.5)
+		output.Text = format(v)
+	end
+	drag(self.Window, hit, function(p)
+		local function set(v)
+			ctrl:Set(min + (max - min) * fraction(v, bg))
+		end
+		set(p)
+		return set
+	end, self.Scroll)
+	ctrl:Set(o.Default or min, true)
+	return ctrl
+end
+local function dropdown(ctrl, o, options)
+	local win = ctrl.Window
+	local caption = label(ctrl.Row, o.Name, 12, 0, 120, 46, 15, gray)
+	caption.TextScaled = true
+	caption.TextWrapped = utf8.len(o.Name) > 17
+	new("UITextSizeConstraint", caption, { MinTextSize = 10, MaxTextSize = 17 })
+	local head = round(button(ctrl.Row, "Action", 286, 11, 0, 25), 5)
+	head.AnchorPoint = Vector2.new(1, 0)
+	head.BackgroundTransparency = 0
+	head.BackgroundColor3 = muted
+	glow(head, muted, 5)
+	local clip = panel(head, "Value", 6, 0, 0, 25)
+	clip.ClipsDescendants = true
+	clip.Size = UDim2.new(1, -22, 1, 0)
+	local text = label(clip, "", 0, 0, 320, 25, 15)
+	text.TextTruncate = Enum.TextTruncate.None
+	local arrow = panel(head, "Arrow", 0, 10, 9, 5)
+	arrow.Position = UDim2.new(1, -15, 0, 10)
+	local lines = {}
+	for i = 1, 5 do
+		lines[i] = panel(arrow, "Line", i - 1, i - 1, 11 - 2 * i, 1.2, textColor)
 	end
 
-	UICorner.Parent = WindowFrame
-
-	LeftMenuFrame.Name = Phobia.RandomString();
-	LeftMenuFrame.Parent = WindowFrame
-	LeftMenuFrame.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-	LeftMenuFrame.BackgroundTransparency = 1.000
-	LeftMenuFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	LeftMenuFrame.BorderSizePixel = 0
-	LeftMenuFrame.Size = UDim2.new(0, 175, 1, 0)
-
-	HeadFrame.Name = Phobia.RandomString();
-	HeadFrame.Parent = LeftMenuFrame
-	HeadFrame.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-	HeadFrame.BackgroundTransparency = 1.000
-	HeadFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	HeadFrame.BorderSizePixel = 0
-	HeadFrame.Size = UDim2.new(1, 0, 0, 50)
-	HeadFrame.ZIndex = 7
-
-	LogoImage.Name = Phobia.RandomString();
-	LogoImage.Parent = HeadFrame
-	LogoImage.AnchorPoint = Vector2.new(0, 0.5)
-	LogoImage.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-	LogoImage.BackgroundTransparency = 1.000
-	LogoImage.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	LogoImage.BorderSizePixel = 0
-	LogoImage.Position = UDim2.new(0, 10, 0.5, 0)
-	LogoImage.Size = UDim2.new(0, 35, 0, 35)
-	LogoImage.AnchorPoint = Vector2.new(0.5, 0.5); LogoImage.Position = UDim2.new(0, 32, 0.5, 0); LogoImage.Size = UDim2.new(0, 56, 0, 56)
-	LogoImage.ZIndex = 7
-	-- the logo is always drawn by the library (framed "P" by default); no image assets
-	Phobia:ApplyIcon(LogoImage , (type(Window.Logo) == 'string' and Window.Logo) or 'phobia' , { Size = 36 , Color = Phobia.AccentColor , Transparency = 0 });
-
-	UICorner_2.CornerRadius = UDim.new(0, 7)
-	UICorner_2.Parent = LogoImage
-
-	WindowName.Name = Phobia.RandomString();
-	WindowName.Parent = HeadFrame
-	WindowName.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-	WindowName.BackgroundTransparency = 1.000
-	WindowName.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	WindowName.BorderSizePixel = 0
-	WindowName.Position = UDim2.new(0, 70, 0, 10)
-	WindowName.Size = UDim2.new(0, 260, 0, 30)
-	WindowName.ZIndex = 7
-	WindowName.Font = Enum.Font.Gotham
-	WindowName.Text = tostring(Window.Name or "Phobia")  Window.NameLabel = WindowName;
-    local HeadSep = Instance.new("Frame")
-    HeadSep.Name = Phobia.RandomString();
-    HeadSep.Parent = HeadFrame
-    HeadSep.BackgroundColor3 = Color3.fromRGB(140, 142, 150)
-    HeadSep.BackgroundTransparency = 0.600
-    HeadSep.BorderColor3 = Color3.fromRGB(0, 0, 0)
-    HeadSep.BorderSizePixel = 0
-    HeadSep.Position = UDim2.new(0, 62, 0, 19)
-    HeadSep.Size = UDim2.new(0, 1, 0, 14)
-    HeadSep.ZIndex = 7
-	WindowName.TextColor3 = Phobia.AccentColor
-	WindowName.TextSize = 24.000
-	WindowName.TextXAlignment = Enum.TextXAlignment.Left
-	local NameGrad = Instance.new("UIGradient")
-	NameGrad.Color = ColorSequence.new(Color3.fromRGB(255, 255, 255), Color3.fromRGB(190, 180, 255), Color3.fromRGB(255, 255, 255))
-	NameGrad.Parent = WindowName
-	task.spawn(function()
-		while WindowName and WindowName.Parent do
-			NameGrad.Offset = Vector2.new(math.sin(tick() * 2) * 0.7, 0)
-			task.wait(0.03)
+	-- This layer is outside the scrolling rows. Only its height animates.
+	local popup = panel(ctrl.Module.Body, "Dropdown", 0, 0, 0, 0, muted, 5)
+	popup.ZIndex = 8
+	popup.Visible = false
+	popup.Active = true
+	ctrl._content = popup
+	ctrl._head = head
+	ctrl.Expanded = false
+	local width
+	local function resize()
+		local scale = math.max(
+			win.Scale.Scale * win.Pop.Scale * (if ctrl.Module.Pop then ctrl.Module.Pop.Scale else 1),
+			0.01
+		)
+		local measured = text.TextBounds.X / scale
+		if measured < 1 then
+			measured = utf8.len(text.Text) * 9.5
 		end
+		local w = math.clamp(o.Width or math.ceil(measured + 27), 76, 182)
+		if width == w then
+			return
+		end
+		width = w
+		head.Size = px(w, 25)
+		caption.Size = px(267 - w, 46)
+		if ctrl.Expanded then
+			ctrl:_positionList(true)
+		end
+	end
+	text:GetPropertyChangedSignal("TextBounds"):Connect(resize)
+	local optionHeight = 21
+	local fullHeight = #options * optionHeight + 4
+	local above, height, animation
+	function ctrl:_positionList(instant)
+		local scroll = self.Module.Scroll
+		local scale = math.max(
+			win.Scale.Scale * win.Pop.Scale * (if ctrl.Module.Pop then ctrl.Module.Pop.Scale else 1),
+			0.01
+		)
+		local y = self.Module.Body.Position.Y.Offset
+			+ scroll.Position.Y.Offset
+			+ self.Row.Position.Y.Offset
+			+ 11
+			- scroll.CanvasPosition.Y / scale
+		if y + 12 < 31 or y + 12 > self.Module.Frame.Size.Y.Offset then
+			self:Expand(false, true)
+			return
+		end
+		local screenTop = self.Module.Frame.AbsolutePosition.Y
+		local below = (win.Root.AbsoluteSize.Y - screenTop - 8) / scale - y - 25
+		local over = screenTop / scale + y - 8
+		local up = below < math.min(fullHeight, 214) and over > below
+		local h = math.min(fullHeight, 214, math.max(25, math.floor(if up then over else below)))
+		-- The overlap hides the two inner rounded corners of the header.
+		local pos = px(286, if up then y + 6 else y + 19)
+		if popup.Position ~= pos then
+			popup.Position = pos
+		end
+		if above == up and height == h and popup.Size.X.Offset == width then
+			return
+		end
+		above, height = up, h
+		popup.AnchorPoint = Vector2.new(1, if up then 1 else 0)
+		self._options.Position = px(0, if up then 2 else 4)
+		self._options.Size = UDim2.new(1, 0, 1, -6)
+		self._options.ScrollBarThickness = if fullHeight > h then 3 else 0
+		if animation then
+			animation:Cancel()
+			animation = nil
+		end
+		if instant or not win.Animations then
+			popup.Size = px(width, h + 4)
+		else
+			popup.Size = px(width, 6)
+			animation = tween(popup, { Size = px(width, h + 4) }, 0.15, Enum.EasingStyle.Cubic)
+		end
+	end
+	function ctrl:_float(open, instant)
+		for i, line in lines do
+			line.Position = px(i - 1, if open then 5 - i else i - 1)
+		end
+		if open then
+			win:_focus(self.Module)
+			if win._dropdown and win._dropdown ~= self then
+				win._dropdown:Expand(false, true)
+			end
+			popup.Parent = self.Module.Frame
+			win._dropdown = self
+			height = nil
+			self._options.CanvasPosition = Vector2.zero
+			popup.Visible = true
+			self:_positionList(instant)
+		else
+			if win._dropdown == self then
+				win._dropdown = nil
+			end
+			if animation then
+				animation:Cancel()
+				animation = nil
+			end
+			popup.Visible = false
+			popup.Size = px(width, 0)
+		end
+	end
+	head.Activated:Connect(function()
+		ctrl:Expand(not ctrl.Expanded)
 	end)
-
-	WindowContent.Name = Phobia.RandomString();
-	WindowContent.Parent = HeadFrame
-	WindowContent.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-	WindowContent.BackgroundTransparency = 1.000
-	WindowContent.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	WindowContent.BorderSizePixel = 0
-	WindowContent.Position = UDim2.new(0, 55, 0, 34)
-	WindowContent.Size = UDim2.new(0, 220, 0, 13)
-	WindowContent.ZIndex = 7
-	WindowContent.Font = Enum.Font.GothamMedium
-	WindowContent.Text = Window.Content
-	WindowContent.TextColor3 = Color3.fromRGB(255, 255, 255)
-	WindowContent.TextSize = 9.000
-	WindowContent.TextTransparency = 0.650
-	WindowContent.TextXAlignment = Enum.TextXAlignment.Left
-
-	LineFrame.Name = Phobia.RandomString();
-	LineFrame.Parent = HeadFrame
-	LineFrame.AnchorPoint = Vector2.new(0.5, 1)
-	LineFrame.BackgroundColor3 = Color3.fromRGB(45, 48, 58)
-	LineFrame.BackgroundTransparency = 0.650
-	LineFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	LineFrame.BorderSizePixel = 0
-	LineFrame.Position = UDim2.new(0.5, 0, 1, 0)
-	LineFrame.Size = UDim2.new(1, -10, 0, 1)
-	LineFrame.ZIndex = 5
-
-	LeftScrollingFrame.Name = Phobia.RandomString();
-	LeftScrollingFrame.Parent = LeftMenuFrame
-	LeftScrollingFrame.Active = true
-	LeftScrollingFrame.AnchorPoint = Vector2.new(0.5, 0)
-	LeftScrollingFrame.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-	LeftScrollingFrame.BackgroundTransparency = 1.000
-	LeftScrollingFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	LeftScrollingFrame.BorderSizePixel = 0
-	LeftScrollingFrame.Position = UDim2.new(0.5, 0, 0, 60)
-	LeftScrollingFrame.Size = UDim2.new(1, -10, 1, -115)
-	LeftScrollingFrame.ZIndex = 7
-	LeftScrollingFrame.ScrollBarThickness = 0
-
-	UIListLayout.Parent = LeftScrollingFrame
-	UIListLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-	UIListLayout.SortOrder = Enum.SortOrder.LayoutOrder
-	UIListLayout.Padding = UDim.new(0, 5)
-
-	Phobia:AddSignal(UIListLayout:GetPropertyChangedSignal('AbsoluteContentSize'):Connect(LPH_NO_VIRTUALIZE(function()
-		LeftScrollingFrame.CanvasSize = UDim2.fromOffset(0,UIListLayout.AbsoluteContentSize.Y + 1)
-	end)))
-
-	BottomFrame.Name = Phobia.RandomString();
-	BottomFrame.Parent = LeftMenuFrame
-	BottomFrame.AnchorPoint = Vector2.new(0, 1)
-	BottomFrame.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-	BottomFrame.BackgroundTransparency = 1.000
-	BottomFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	BottomFrame.BorderSizePixel = 0
-	BottomFrame.Position = UDim2.new(0, 0, 1, 0)
-	BottomFrame.Size = UDim2.new(1, 0, 0, 50)
-	BottomFrame.ZIndex = 7
-
-	AccountProfile.Name = Phobia.RandomString();
-	AccountProfile.Parent = BottomFrame
-	AccountProfile.AnchorPoint = Vector2.new(0, 0.5)
-	AccountProfile.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-	AccountProfile.BackgroundTransparency = 1.000
-	AccountProfile.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	AccountProfile.BorderSizePixel = 0
-	AccountProfile.Position = UDim2.new(0, 10, 0.5, 0)
-	AccountProfile.Size = UDim2.new(0, 35, 0, 35)
-	AccountProfile.ZIndex = 7
-	Phobia:ApplyIcon(AccountProfile , 'user' , { Size = 22 , Color = Color3.fromRGB(190, 190, 200) , Transparency = 0.25 });
-
-	UICorner_3.CornerRadius = UDim.new(1, 0)
-	UICorner_3.Parent = AccountProfile
-
-	AccountName.Name = Phobia.RandomString();
-	AccountName.Parent = BottomFrame
-	AccountName.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-	AccountName.BackgroundTransparency = 1.000
-	AccountName.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	AccountName.BorderSizePixel = 0
-	AccountName.Position = UDim2.new(0, 55, 0, 5)
-	AccountName.Size = UDim2.new(0, 100, 0, 25)
-	AccountName.ZIndex = 7
-	AccountName.Font = Enum.Font.GothamMedium
-	AccountName.Text = ""
-	AccountName.TextColor3 = Color3.fromRGB(255, 255, 255)
-	AccountName.TextSize = 14.000
-	AccountName.TextXAlignment = Enum.TextXAlignment.Left
-	AccountName.TextTruncate = Enum.TextTruncate.SplitWord;
-
-	ExpireLabel.Name = Phobia.RandomString();
-	ExpireLabel.Parent = BottomFrame
-	ExpireLabel.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-	ExpireLabel.BackgroundTransparency = 1.000
-	ExpireLabel.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	ExpireLabel.BorderSizePixel = 0
-	ExpireLabel.Position = UDim2.new(0, 55, 0, 25)
-	ExpireLabel.Size = UDim2.new(0, 200, 0, 15)
-	ExpireLabel.ZIndex = 7
-	ExpireLabel.Font = Enum.Font.GothamMedium
-	ExpireLabel.Text = "never"
-	ExpireLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
-	ExpireLabel.TextSize = 10.000
-	ExpireLabel.TextTransparency = 0.650
-	ExpireLabel.TextXAlignment = Enum.TextXAlignment.Left
-
-	LineFrame_2.Name = Phobia.RandomString();
-	LineFrame_2.Parent = BottomFrame
-	LineFrame_2.AnchorPoint = Vector2.new(0.5, 0)
-	LineFrame_2.BackgroundColor3 = Color3.fromRGB(45, 48, 58)
-	LineFrame_2.BackgroundTransparency = 0.650
-	LineFrame_2.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	LineFrame_2.BorderSizePixel = 0
-	LineFrame_2.Position = UDim2.new(0.5, 0, 0, 0)
-	LineFrame_2.Size = UDim2.new(1, -10, 0, 1)
-	LineFrame_2.ZIndex = 5
-
-	UserSettingButton.Name = Phobia.RandomString();
-	UserSettingButton.Parent = BottomFrame
-	UserSettingButton.AnchorPoint = Vector2.new(1, 0.5)
-	UserSettingButton.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-	UserSettingButton.BackgroundTransparency = 1.000
-	UserSettingButton.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	UserSettingButton.BorderSizePixel = 0
-	UserSettingButton.Position = UDim2.new(1, -7, 0.5, 0)
-	UserSettingButton.Size = UDim2.new(0, 25, 0, 25)
-	UserSettingButton.ZIndex = 7
-	UserSettingButton.Text = ""
-	UserSettingButton.TextColor3 = Color3.fromRGB(255, 255, 255)
-	UserSettingButton.TextTransparency = 0.5
-	Phobia:ApplyIcon(UserSettingButton , 'chevron-large-right' , { Size = 14 });
-
-	Phobia:AddSignal(BottomFrame.MouseEnter:Connect(LPH_NO_VIRTUALIZE(function()
-		Phobia.PlayAnimate(UserSettingButton,SlowyTween , {
-			TextTransparency = 0.25
-		})		
-	end)))
-
-	Phobia:AddSignal(BottomFrame.MouseLeave:Connect(LPH_NO_VIRTUALIZE(function()
-		Phobia.PlayAnimate(UserSettingButton,SlowyTween , {
-			TextTransparency = 0.5
-		})		
-	end)))
-
-	RightMenuFrame.Name = Phobia.RandomString();
-	RightMenuFrame.Parent = WindowFrame
-	RightMenuFrame.BackgroundColor3 = Phobia.MainColor
-	RightMenuFrame.BackgroundTransparency = 0.600
-	RightMenuFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	RightMenuFrame.BorderSizePixel = 0
-	RightMenuFrame.ClipsDescendants = true
-	RightMenuFrame.Position = UDim2.new(0, 176, 0, 0)
-	RightMenuFrame.Size = UDim2.new(1, -176, 1, 0)
-	RightMenuFrame.ZIndex = 8
-
-	UIStroke.Transparency = 0.650
-	UIStroke.Color = Color3.fromRGB(45, 48, 58)
-	UIStroke.Parent = RightMenuFrame
-
-	UICorner_4.CornerRadius = UDim.new(0, 13)
-	UICorner_4.Parent = RightMenuFrame
-
-	RightHeader.Name = Phobia.RandomString();
-	RightHeader.Parent = RightMenuFrame
-	RightHeader.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-	RightHeader.BackgroundTransparency = 1.000
-	RightHeader.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	RightHeader.BorderSizePixel = 0
-	RightHeader.Size = UDim2.new(1, 0, 0, 50)
-	RightHeader.ZIndex = 9
-
-	LineFrame_3.Name = Phobia.RandomString();
-	LineFrame_3.Parent = RightHeader
-	LineFrame_3.AnchorPoint = Vector2.new(0.5, 1)
-	LineFrame_3.BackgroundColor3 = Color3.fromRGB(45, 48, 58)
-	LineFrame_3.BackgroundTransparency = 0.650
-	LineFrame_3.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	LineFrame_3.BorderSizePixel = 0
-	LineFrame_3.Position = UDim2.new(0.5, 0, 1, 0)
-	LineFrame_3.Size = UDim2.new(1, -10, 0, 1)
-	LineFrame_3.ZIndex = 9
-
-	ConfigFrame.Name = Phobia.RandomString();
-	ConfigFrame.Parent = RightHeader
-	ConfigFrame.AnchorPoint = Vector2.new(0, 0.5)
-	ConfigFrame.BackgroundColor3 = Color3.fromRGB(13, 17, 22)
-	ConfigFrame.BackgroundTransparency = 0.750
-	ConfigFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	ConfigFrame.BorderSizePixel = 0
-	ConfigFrame.Position = UDim2.new(0, 10, 0.5, 0)
-	ConfigFrame.Size = UDim2.new(0, 115, 0, 30)
-	ConfigFrame.ZIndex = 9
-
-	UIStroke_2.Transparency = 0.650
-	UIStroke_2.Color = Color3.fromRGB(45, 48, 58)
-	UIStroke_2.Parent = ConfigFrame
-
-	UICorner_5.CornerRadius = UDim.new(0, 4)
-	UICorner_5.Parent = ConfigFrame
-
-	ConfigIcon.Name = Phobia.RandomString();
-	ConfigIcon.Parent = ConfigFrame
-	ConfigIcon.AnchorPoint = Vector2.new(0, 0.5)
-	ConfigIcon.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-	ConfigIcon.BackgroundTransparency = 1.000
-	ConfigIcon.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	ConfigIcon.BorderSizePixel = 0
-	ConfigIcon.Position = UDim2.new(0, 2, 0.5, 0)
-	ConfigIcon.Size = UDim2.new(0, 25, 0, 25)
-	ConfigIcon.ZIndex = 9
-	ConfigIcon.Text = ""
-	ConfigIcon.TextColor3 = Color3.fromRGB(223, 223, 223)
-	ConfigIcon.TextTransparency = 0.250
-	ConfigIcon.TextWrapped = true
-	Phobia:ApplyIcon(ConfigIcon , 'floppy-disk' , { Size = 16 });
-
-	LineFrame_4.Name = Phobia.RandomString();
-	LineFrame_4.Parent = ConfigFrame
-	LineFrame_4.BackgroundColor3 = Color3.fromRGB(45, 48, 58)
-	LineFrame_4.BackgroundTransparency = 0.650
-	LineFrame_4.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	LineFrame_4.BorderSizePixel = 0
-	LineFrame_4.Position = UDim2.new(0, 30, 0, 0)
-	LineFrame_4.Size = UDim2.new(0, 1, 1, 0)
-
-	ConfigName.Name = Phobia.RandomString();
-	ConfigName.Parent = ConfigFrame
-	ConfigName.AnchorPoint = Vector2.new(0, 0.5)
-	ConfigName.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-	ConfigName.BackgroundTransparency = 1.000
-	ConfigName.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	ConfigName.BorderSizePixel = 0
-	ConfigName.Position = UDim2.new(0, 40, 0.5, 0)
-	ConfigName.Size = UDim2.new(1, -7, 0, 15)
-	ConfigName.ZIndex = 9
-	ConfigName.Font = Enum.Font.Gotham
-	ConfigName.Text = "Default"
-	ConfigName.TextColor3 = Color3.fromRGB(255, 255, 255)
-	ConfigName.TextSize = 12.000
-	ConfigName.TextTransparency = 0.350
-	ConfigName.TextXAlignment = Enum.TextXAlignment.Left
-
-	ConfigBthIcon.Name = Phobia.RandomString();
-	ConfigBthIcon.Parent = ConfigFrame
-	ConfigBthIcon.AnchorPoint = Vector2.new(1, 0.5)
-	ConfigBthIcon.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-	ConfigBthIcon.BackgroundTransparency = 1.000
-	ConfigBthIcon.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	ConfigBthIcon.BorderSizePixel = 0
-	ConfigBthIcon.Position = UDim2.new(1, -2, 0.5, 0)
-	ConfigBthIcon.Size = UDim2.new(0, 25, 0, 25)
-	ConfigBthIcon.ZIndex = 9
-	ConfigBthIcon.Text = ""
-	ConfigBthIcon.TextColor3 = Color3.fromRGB(223, 223, 223)
-	ConfigBthIcon.TextTransparency = 0.250
-	ConfigBthIcon.TextWrapped = true
-	Phobia:ApplyIcon(ConfigBthIcon , 'chevron-small-down' , { Size = 14 });
-
-	SearchFrame.Name = Phobia.RandomString();
-	SearchFrame.Parent = RightHeader
-	SearchFrame.AnchorPoint = Vector2.new(1, 0.5)
-	SearchFrame.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-	SearchFrame.BackgroundTransparency = 1.000
-	SearchFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	SearchFrame.BorderSizePixel = 0
-	SearchFrame.ClipsDescendants = true
-	SearchFrame.Position = UDim2.new(1, -10, 0.5, 0)
-	SearchFrame.Size = UDim2.new(0, 30, 0, 30)
-	SearchFrame.ZIndex = 12
-
-	SearchIcon.Name = Phobia.RandomString();
-	SearchIcon.Parent = SearchFrame
-	SearchIcon.AnchorPoint = Vector2.new(0, 0.5)
-	SearchIcon.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-	SearchIcon.BackgroundTransparency = 1.000
-	SearchIcon.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	SearchIcon.BorderSizePixel = 0
-	SearchIcon.Position = UDim2.new(0, 2, 0.5, 0)
-	SearchIcon.Size = UDim2.new(0, 25, 0, 25)
-	SearchIcon.ZIndex = 12
-	SearchIcon.Text = ""
-	SearchIcon.TextColor3 = Color3.fromRGB(223, 223, 223)
-	SearchIcon.TextTransparency = 0.45
-	SearchIcon.TextWrapped = true
-	Phobia:ApplyIcon(SearchIcon , 'magnifying-glass' , { Size = 14 });
-
-	SearchBox.Name = Phobia.RandomString();
-	SearchBox.Parent = SearchFrame
-	SearchBox.AnchorPoint = Vector2.new(0, 0.5)
-	SearchBox.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-	SearchBox.BackgroundTransparency = 1.000
-	SearchBox.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	SearchBox.BorderSizePixel = 0
-	SearchBox.Position = UDim2.new(0, 35, 0.5, 0)
-	SearchBox.Size = UDim2.new(1, -35, 0, 25)
-	SearchBox.ZIndex = 12
-	SearchBox.ClearTextOnFocus = false
-	SearchBox.Font = Enum.Font.Gotham
-	SearchBox.PlaceholderText = "Search"
-	SearchBox.Text = ""
-	SearchBox.TextColor3 = Color3.fromRGB(255, 255, 255)
-	SearchBox.TextSize = 13.000
-	SearchBox.TextTransparency = 1
-	SearchBox.TextXAlignment = Enum.TextXAlignment.Left
-
-	TabContainer.Name = Phobia.RandomString();
-	TabContainer.Parent = RightMenuFrame
-	TabContainer.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-	TabContainer.BackgroundTransparency = 1.000
-	TabContainer.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	TabContainer.BorderSizePixel = 0
-	TabContainer.ClipsDescendants = true
-	TabContainer.Position = UDim2.new(0, 0, 0, 50)
-	TabContainer.Size = UDim2.new(1, 0, 1, -50)
-	TabContainer.ZIndex = 5
-
-	do
-		Window.Searching = false;
-		local Input = Phobia:CreateInput(SearchIcon , LPH_NO_VIRTUALIZE(function()
-			Window.Searching = not Window.Searching;
-
-			if Window.Searching then
-				Phobia.PlayAnimate(SearchFrame , VSlowTween , {
-					Size = UDim2.new(0, 220, 0, 30)
-				})
-
-				Phobia.PlayAnimate(SearchIcon , SlowyTween , {
-					TextTransparency = 0.25
-				})
-
-				Phobia.PlayAnimate(SearchBox , VSlowTween , {
-					TextTransparency = 0.350
-				})
-			else
-				Phobia.PlayAnimate(SearchFrame , VSlowTween , {
-					Size = UDim2.new(0, 30, 0, 30)
-				})
-
-				Phobia.PlayAnimate(SearchIcon , SlowyTween , {
-					TextTransparency = 0.45
-				})
-
-				Phobia.PlayAnimate(SearchBox , SlowyTween , {
-					TextTransparency = 1
-				})
-
-				SearchBox.Text = "";
-			end;
-		end));	
-
-		local wati_for_finish = tick();
-		local last_thread;
-		local max_time = 0.2;
-
-		Phobia:AddSignal(SearchBox:GetPropertyChangedSignal('Text'):Connect(LPH_NO_VIRTUALIZE(function()
-			if not SearchBox.Text:byte() then
-				for i,v in next , Phobia.NameRegisitry do
-					v.Root.Visible = true;
-				end;
-
-				return;	
-			end;
-
-			wati_for_finish = tick();
-
-			if last_thread then
-				task.cancel(last_thread);
-				last_thread = nil;
-			end;
-
-			last_thread = task.delay(max_time,function()
-				if SearchBox.Text:byte() and (tick() - wati_for_finish) > max_time then
-					for i,v in next , Phobia.NameRegisitry do
-						if string.find(string.lower(v.Idx) , string.lower(SearchBox.Text), 1, true) then
-							v.Root.Visible = true;
-						else
-							v.Root.Visible = false;
-						end;
-					end;
-				end;
-			end);
-		end)));
-
-		Phobia:AddSignal(Input.MouseEnter:Connect(LPH_NO_VIRTUALIZE(function()
-			Phobia.PlayAnimate(SearchIcon , SlowyTween , {
-				TextTransparency = 0.25
-			})
-		end)))
-
-		Phobia:AddSignal(Input.MouseLeave:Connect(LPH_NO_VIRTUALIZE(function()
-			if Window.Searching then
-				Phobia.PlayAnimate(SearchIcon , SlowyTween , {
-					TextTransparency = 0.25
-				})
-			else
-				Phobia.PlayAnimate(SearchIcon , SlowyTween , {
-					TextTransparency = 0.45
-				})
-			end;
-		end)));
-	end;
-
-	if Window.Enable3DRenderer then pcall(function()
-		local Part = Instance.new('Part');
-
-		Part.Name = Phobia.RandomString();
-		Part.Anchored = true;
-		Part.Transparency = 1;
-		Part.CanCollide = false;
-		Part.CanTouch = false;
-		Part.AudioCanCollide = false;
-		Part.CollisionGroup = Phobia.RandomString();
-		Part.CFrame = CFrame.new(0,0,0);
-		Part.Size = Vector3.zero;
-
-		local SurfaceGui = Instance.new("SurfaceGui")
-
-		SurfaceGui.Parent = Phobia.ScreenGui;
-		SurfaceGui.Adornee = Part;
-		SurfaceGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-		SurfaceGui.AlwaysOnTop = true
-		SurfaceGui.LightInfluence = 1.000
-		SurfaceGui.ZIndexBehavior = Enum.ZIndexBehavior.Global;
-		SurfaceGui.SizingMode = Enum.SurfaceGuiSizingMode.FixedSize;
-		SurfaceGui.PixelsPerStud = 40;
-
-		Window.SurfaceGui = SurfaceGui;
-		Phobia.GlobalSurfaceGui = SurfaceGui;
-
-		local PerfectScale = Vector2.new(1920 , 1080 + 300)
-
-		Window.Load3DBlock = LPH_NO_VIRTUALIZE(function()
-			if not Window.Signal:GetValue() then
-				local _,OnScreen = CurrentCamera:WorldToViewportPoint(Part.Position);
-
-				if OnScreen then
-					Phobia.PlayAnimate(Part,VSlowTween , {
-						CFrame = CurrentCamera.CFrame * CFrame.new(0,0,-15) * CFrame.Angles(0,math.rad(180),0);
-					});
-				end;
-
-				return
-			end;
-
-			local Dimensions = 50;
-
-			local XY_Incom = Vector2.new(PerfectScale.X + 5, PerfectScale.Y * 1.35) / (Dimensions / 2);
-			local PerfectDistance = XY_Incom.Magnitude;
-			local SizeIndicator = PerfectDistance / 1.35;
-
-			Part.Parent = Phobia.BlurModuleParent or workspace;
-
-			Phobia.PlayAnimate(Part,VSlowTween , {
-				CFrame = (CurrentCamera.CFrame * CFrame.new(0,0,-25)) * CFrame.Angles(0,math.rad(180),0);
-			});
-
-			Part.Size = Vector3.new(PerfectScale.X / SizeIndicator,PerfectScale.Y / SizeIndicator,0);
-		end);
-
-		function Window:Set3DRender(val)
-			Window.__3DRender = val;
-			Phobia.Global3DRenderMode = val;
-
-			if val then
-				Window.Load3DBlock();
-			else
-
-
-				Part.Parent = nil;
-			end;
-
-			renderParentWindow();
-		end;
-	end);
-	end;
-
-	function Window:AddTabLabel(Name: string)
-		local TabLabel = Instance.new("TextLabel")
-
-		TabLabel.Name = Phobia.RandomString()
-		TabLabel.Parent = LeftScrollingFrame
-		TabLabel.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-		TabLabel.BackgroundTransparency = 1.000
-		TabLabel.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		TabLabel.BorderSizePixel = 0
-		TabLabel.Size = UDim2.new(1, -7, 0, 15)
-		TabLabel.ZIndex = 8
-		TabLabel.Font = Enum.Font.Gotham
-		TabLabel.Text = Name
-		TabLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
-		TabLabel.TextSize = 11.000
-		TabLabel.TextTransparency = 0.500
-		TabLabel.TextXAlignment = Enum.TextXAlignment.Left
-
-		local SetRender = LPH_NO_VIRTUALIZE(function(val)
-			if val then
-				Phobia.PlayAnimate(TabLabel , SlowyTween,{
-					TextTransparency = 0.500
-				})
-			else
-				Phobia.PlayAnimate(TabLabel , SlowyTween,{
-					TextTransparency = 1
-				})
-			end
-		end)
-
-		SetRender(Window.Signal:GetValue());
-
-		return Window.Signal:Connect(SetRender);
-	end;
-
-	function Window:AddTab(Config)
-		Config = Phobia:ProcessParams(Config , {
-			Icon = "crosshairs",
-			Name = "Tab",
-			Type = "Double"
-		});
-
-		local Tab = {
-			Signal = Phobia:CreateSignal(false);
-		};
-
-		local TabButton = Instance.new("Frame")
-		local UICorner = Instance.new("UICorner")
-		local TabIcon = Instance.new("TextLabel")
-		local TabContentLabel = Instance.new("TextLabel")
-
-		Tab.Idx = TabButton;
-
-		TabButton.Name = Phobia.RandomString();
-		TabButton.Parent = LeftScrollingFrame
-		TabButton.BackgroundColor3 = Color3.fromRGB(41, 45, 49)
-		TabButton.BackgroundTransparency = 0.500
-		TabButton.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		TabButton.BorderSizePixel = 0
-		TabButton.Size = UDim2.new(1, -1, 0, 30)
-		TabButton.ZIndex = 8
-
-		UICorner.CornerRadius = UDim.new(0, 6)
-		UICorner.Parent = TabButton
-
-		TabIcon.Name = Phobia.RandomString();
-		TabIcon.Parent = TabButton
-		TabIcon.AnchorPoint = Vector2.new(0, 0.5)
-		TabIcon.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-		TabIcon.BackgroundTransparency = 1.000
-		TabIcon.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		TabIcon.BorderSizePixel = 0
-		TabIcon.Position = UDim2.new(0, 2, 0.5, 0)
-		TabIcon.Size = UDim2.new(0, 25, 0, 25)
-		TabIcon.ZIndex = 9
-		TabIcon.Text = "";
-		TabIcon.TextColor3 = Phobia.AccentColor
-		TabIcon.TextSize = 16.000
-		TabIcon.TextWrapped = true
-		-- tab markers are plain circles (no per-tab glyphs)
-		Phobia:ApplyIcon(TabIcon , 'circle' , { Size = 14 , Color = Phobia.AccentColor });
-
-		TabContentLabel.Name = Phobia.RandomString();
-		TabContentLabel.Parent = TabButton
-		TabContentLabel.AnchorPoint = Vector2.new(0, 0.5)
-		TabContentLabel.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-		TabContentLabel.BackgroundTransparency = 1.000
-		TabContentLabel.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		TabContentLabel.BorderSizePixel = 0
-		TabContentLabel.Position = UDim2.new(0, 30, 0.5, 0)
-		TabContentLabel.Size = UDim2.new(1, -7, 0, 15)
-		TabContentLabel.ZIndex = 9
-		TabContentLabel.Font = Enum.Font.Gotham
-		TabContentLabel.Text = Config.Name
-		TabContentLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
-		TabContentLabel.TextSize = 12.000
-		TabContentLabel.TextXAlignment = Enum.TextXAlignment.Left
-
-		local TabFrame = Instance.new("Frame")
-		local LeftScroll = Instance.new("ScrollingFrame")
-		local UIListLayout = Instance.new("UIListLayout")
-		local RightScroll = Instance.new("ScrollingFrame")
-		local UIListLayout_2 = Instance.new("UIListLayout")
-
-		TabFrame.Name = Phobia.RandomString();
-		TabFrame.Parent = TabContainer
-		TabFrame.AnchorPoint = Vector2.new(0.5, 0.5)
-		TabFrame.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-		TabFrame.BackgroundTransparency = 1.000
-		TabFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		TabFrame.BorderSizePixel = 0
-		TabFrame.ClipsDescendants = true
-		TabFrame.Position = UDim2.new(0.5, 0, 0.5, 0)
-		TabFrame.Size = UDim2.new(1, 0, 1, 0)
-		TabFrame.Visible = true;
-
-		LeftScroll.Name = Phobia.RandomString();
-		LeftScroll.Parent = TabFrame
-		LeftScroll.Active = true
-		LeftScroll.AnchorPoint = Vector2.new(0.5, 0.5)
-		LeftScroll.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-		LeftScroll.BackgroundTransparency = 1.000
-		LeftScroll.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		LeftScroll.BorderSizePixel = 0
-		LeftScroll.ClipsDescendants = false
-		LeftScroll.Position = UDim2.new(0.25, 0, 0.5, 0)
-		LeftScroll.Size = UDim2.new(0.5, 0, 1, -5)
-		LeftScroll.ScrollBarThickness = 0
-
-		UIListLayout.Parent = LeftScroll
-		UIListLayout.HorizontalAlignment = Enum.HorizontalAlignment.Right
-		UIListLayout.SortOrder = Enum.SortOrder.LayoutOrder
-		UIListLayout.Padding = UDim.new(0, 5)
-
-		Phobia:AddSignal(UIListLayout:GetPropertyChangedSignal('AbsoluteContentSize'):Connect(LPH_NO_VIRTUALIZE(function()
-			LeftScroll.CanvasSize = UDim2.fromOffset(0,UIListLayout.AbsoluteContentSize.Y + 1)
-		end)))
-
-		RightScroll.Name = Phobia.RandomString();
-		RightScroll.Parent = TabFrame
-		RightScroll.Active = true
-		RightScroll.AnchorPoint = Vector2.new(0.5, 0.5)
-		RightScroll.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-		RightScroll.BackgroundTransparency = 1.000
-		RightScroll.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		RightScroll.BorderSizePixel = 0
-		RightScroll.ClipsDescendants = false
-		RightScroll.Position = UDim2.new(0.75, 0, 0.5, 0)
-		RightScroll.Size = UDim2.new(0.5, 0, 1, -5)
-		RightScroll.ScrollBarThickness = 0
-
-		UIListLayout_2.Parent = RightScroll
-		UIListLayout_2.SortOrder = Enum.SortOrder.LayoutOrder
-		UIListLayout_2.Padding = UDim.new(0, 5)
-
-		if Config.Type == "Single" then
-			UIListLayout_2:Destroy();
-			RightScroll:Destroy();
-			RightScroll = LeftScroll;
-			UIListLayout_2 = UIListLayout;
-			LeftScroll.Size = UDim2.new(1, 0, 1, -5);
-			LeftScroll.Position = UDim2.new(0.5, 0, 0.5, 0)
-		else
-			Phobia:AddSignal(UIListLayout_2:GetPropertyChangedSignal('AbsoluteContentSize'):Connect(LPH_NO_VIRTUALIZE(function()
-				RightScroll.CanvasSize = UDim2.fromOffset(0,UIListLayout_2.AbsoluteContentSize.Y + 1)
-			end)))
-		end;
-
-		Phobia:AddSignal(TabIcon:GetPropertyChangedSignal('TextTransparency'):Connect(LPH_NO_VIRTUALIZE(function()
-			if TabIcon.TextTransparency > 0.4 then
-				UIListLayout.Parent = nil;
-				UIListLayout_2.Parent = nil;
-				TabFrame.Visible = false;
-				TabFrame.Parent = nil
-			else
-				UIListLayout.Parent = LeftScroll;
-				UIListLayout_2.Parent = RightScroll;
-				TabFrame.Visible = true;
-				TabFrame.Parent = TabContainer;
-			end;
-		end)));
-
-		Tab.SetValue = LPH_NO_VIRTUALIZE(function(value)
-			Tab.Signal:SetValue(value);
-
-			if value then
-				Phobia.PlayAnimate(TabButton , TabTween , {
-					BackgroundTransparency = 0.750,
-					BackgroundColor3 = Phobia.AccentColor
-				})
-
-				Phobia.PlayAnimate(TabIcon , TabTween , {
-					TextTransparency = 0,
-					TextColor3 = Phobia.AccentColor,
-					Position = UDim2.new(0, 8, 0.5, 0)
-				})
-				Phobia.PlayAnimate(TabContentLabel , TabTween , {
-					TextTransparency = 0,
-					Position = UDim2.new(0, 36, 0.5, 0)
-				})
-			else
-				Phobia.PlayAnimate(TabButton , TabTween , {
-					BackgroundTransparency = 1,
-					BackgroundColor3 = Color3.fromRGB(41, 45, 49)
-				})
-
-				Phobia.PlayAnimate(TabIcon , TabTween , {
-					TextTransparency = 0.5,
-					TextColor3 = Color3.fromRGB(252, 252, 252),
-					Position = UDim2.new(0, 2, 0.5, 0)
-				})
-				Phobia.PlayAnimate(TabContentLabel , TabTween , {
-					TextTransparency = 0.5,
-					Position = UDim2.new(0, 30, 0.5, 0)
-				})
-			end;
-		end);
-
-		table.insert(Window.Tabs,Tab);
-
-		if Window.Tabs[Window.CurrentTab] == Tab then
-			Tab.SetValue(true)
-		else
-			Tab.SetValue(false);
-		end;
-
-		local over = Phobia:CreateInput(TabButton,LPH_NO_VIRTUALIZE(function()
-			for i,v in next , Window.Tabs do
-				if v.Idx == TabButton then
-					v.SetValue(true);
-					Window.CurrentTab = i;
-				else
-					v.SetValue(false);
-				end;
-			end;
-		end));
-
-		Phobia:AddSignal(over.MouseEnter:Connect(LPH_NO_VIRTUALIZE(function()
-			if Window.Tabs[Window.CurrentTab] == Tab then
-				Phobia.PlayAnimate(TabButton , SlowyTween , {
-					BackgroundTransparency = 0.750
-				})
-			else
-				Phobia.PlayAnimate(TabButton , SlowyTween , {
-					BackgroundTransparency = 0.8
-				})
-			end;
-		end)))
-
-		Phobia:AddSignal(over.MouseLeave:Connect(LPH_NO_VIRTUALIZE(function()
-			if Window.Tabs[Window.CurrentTab] == Tab then
-				Phobia.PlayAnimate(TabButton , SlowyTween , {
-					BackgroundTransparency = 0.750
-				})
-			else
-				Phobia.PlayAnimate(TabButton , SlowyTween , {
-					BackgroundTransparency = 1
-				})
-			end;
-		end)))
-
-		Window.Signal:Connect(LPH_NO_VIRTUALIZE(function(value)
-			if value then
-				if Window.Tabs[Window.CurrentTab] == Tab then
-					Tab.SetValue(true)
-				else
-					Tab.SetValue(false);
-				end;
-			else
-				Tab.SetValue(false);
-
-				Phobia.PlayAnimate(TabButton , SlowyTween , {
-					BackgroundTransparency = 1
-				})
-
-				Phobia.PlayAnimate(TabIcon , SlowyTween , {
-					TextTransparency = 1,
-				})
-
-				Phobia.PlayAnimate(TabContentLabel , SlowyTween , {
-					TextTransparency = 1
-				})
-			end;
-		end));
-
-		function Tab:AddSection(Config)
-			Config = Phobia:ProcessParams(Config , {
-				Name = "SECTION",
-				Position = 'left'
-			});
-
-			local SectionFrame = Instance.new("Frame")
-			local SectionLabel = Instance.new("TextLabel")
-			local SectionHandler = Instance.new("Frame")
-			local UIStroke = Instance.new("UIStroke")
-			local UICorner = Instance.new("UICorner")
-			local UIListLayout = Instance.new("UIListLayout")
-
-			SectionFrame.Name = Phobia.RandomString();
-			SectionFrame.Parent = (string.lower(Config.Position) == 'left' and LeftScroll) or RightScroll
-			SectionFrame.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-			SectionFrame.BackgroundTransparency = 1.000
-			SectionFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
-			SectionFrame.BorderSizePixel = 0
-			SectionFrame.ClipsDescendants = true
-			SectionFrame.Size = UDim2.new(1, -5, 0, 0)
-			SectionFrame.ZIndex = 9
-
-			SectionLabel.Name = Phobia.RandomString();
-			SectionLabel.Parent = SectionFrame
-			SectionLabel.AnchorPoint = Vector2.new(0.5, 0)
-			SectionLabel.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-			SectionLabel.BackgroundTransparency = 1.000
-			SectionLabel.BorderColor3 = Color3.fromRGB(0, 0, 0)
-			SectionLabel.BorderSizePixel = 0
-			SectionLabel.Position = UDim2.new(0.5, 0, 0, 0)
-			SectionLabel.Size = UDim2.new(1, -35, 0, 15)
-			SectionLabel.ZIndex = 9
-			SectionLabel.Font = Enum.Font.Gotham
-			SectionLabel.Text = Config.Name
-			SectionLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
-			SectionLabel.TextSize = 11.000
-			SectionLabel.TextTransparency = 0.500
-			SectionLabel.TextXAlignment = Enum.TextXAlignment.Left
-
-			SectionHandler.Name = Phobia.RandomString();
-			SectionHandler.Parent = SectionFrame
-			SectionHandler.AnchorPoint = Vector2.new(0.5, 0)
-			SectionHandler.BackgroundColor3 = Color3.fromRGB(20, 22, 27)
-			SectionHandler.BackgroundTransparency = 0.500
-			SectionHandler.BorderColor3 = Color3.fromRGB(0, 0, 0)
-			SectionHandler.BorderSizePixel = 0
-			SectionHandler.ClipsDescendants = true
-			SectionHandler.Position = UDim2.new(0.5, 0, 0, 20)
-			SectionHandler.Size = UDim2.new(1, -10, 1, -21)
-			SectionHandler.ZIndex = 9
-
-			UIStroke.Transparency = 0.650
-			UIStroke.Color = Color3.fromRGB(45, 48, 58)
-			UIStroke.Parent = SectionHandler
-
-			UICorner.CornerRadius = UDim.new(0, 10)
-			UICorner.Parent = SectionHandler
-
-			UIListLayout.Parent = SectionHandler
-			UIListLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-			UIListLayout.SortOrder = Enum.SortOrder.LayoutOrder
-
-			UIListLayout:GetPropertyChangedSignal('AbsoluteContentSize'):Connect(LPH_NO_VIRTUALIZE(function()
-
-
-				if UIListLayout.AbsoluteContentSize.Y <= 1 then
-					Phobia.PlayAnimate(SectionFrame , VSlowTween , {
-						Size = UDim2.new(1, -5, 0, 0)
-					})
-				else
-					Phobia.PlayAnimate(SectionFrame , VSlowTween , {
-						Size = UDim2.new(1, -5, 0, UIListLayout.AbsoluteContentSize.Y + 19.5)
-					})
-				end;
-			end));
-
-			local Section = Phobia:RegisiterItem(SectionHandler , Tab.Signal);
-
-			Section.SetRender = LPH_NO_VIRTUALIZE(function(value)
-				if value then
-					Phobia.PlayAnimate(SectionLabel,SlowyTween,{
-						TextTransparency = 0.500
-					})
-
-					Phobia.PlayAnimate(SectionHandler,SlowyTween,{
-						BackgroundTransparency = 0.500
-					})
-
-					Phobia.PlayAnimate(UIStroke,SlowyTween,{
-						Transparency = 0.650
-					})
-				else
-					Phobia.PlayAnimate(SectionLabel,SlowyTween,{
-						TextTransparency = 1
-					})
-
-					Phobia.PlayAnimate(SectionHandler,SlowyTween,{
-						BackgroundTransparency = 1
-					})
-
-					Phobia.PlayAnimate(UIStroke,SlowyTween,{
-						Transparency = 1
-					})
-				end;
-			end);
-
-			Section.SetRender(Tab.Signal:GetValue());
-			Tab.Signal:Connect(Section.SetRender);
-
-			return Section;
-		end;
-
-		return Tab;
-	end;
-
-	function Window:_InitConfig()
-		local ConfigSignal = Phobia:CreateSignal(false);
-		local ConfigLib = {
-			Signals = {},
-		};
-
-		local ConfigMenu = Instance.new("Frame")
-		local UICorner = Instance.new("UICorner")
-		local UIListLayout = Instance.new("UIListLayout")
-		local UIStroke = Instance.new("UIStroke")
-		local InputFrame = Instance.new("Frame")
-		local BasedLabel = Instance.new("TextLabel")
-		local LineFrame = Instance.new("Frame")
-		local BasedHandler = Instance.new("Frame")
-		local UIListLayout_2 = Instance.new("UIListLayout")
-		local TextInput = Instance.new("Frame")
-		local UICorner_2 = Instance.new("UICorner")
-		local UIStroke_2 = Instance.new("UIStroke")
-		local TextBox = Instance.new("TextBox")
-		local LoadConfig = Instance.new("Frame")
-		local Icon = Instance.new("TextLabel")
-		local UICorner_3 = Instance.new("UICorner")
-		local UICorner_4 = Instance.new("UICorner")
-
-		local shadow = Phobia:CreateShadow(ConfigMenu);
-
-		ConfigLib.SetRender = LPH_NO_VIRTUALIZE(function(value)
-			if value then
-				ConfigMenu.Position = UDim2.fromOffset(ConfigFrame.AbsolutePosition.X + 110 , ConfigFrame.AbsolutePosition.Y + 96)
-
-				Phobia.PlayAnimate(ConfigMenu , SlowyTween , {
-					BackgroundTransparency = 0.035,
-					Position = UDim2.fromOffset(ConfigFrame.AbsolutePosition.X + 110 , ConfigFrame.AbsolutePosition.Y + 95)
-				})	
-
-				Phobia.PlayAnimate(UIStroke , SlowyTween , {
-					Transparency = 0.650
-				})
-				Phobia.PlayAnimate(BasedLabel , SlowyTween , {
-					TextTransparency = 0.200
-				})	
-
-				Phobia.PlayAnimate(UIStroke_2 , SlowyTween , {
-					Transparency = 0.65
-				})	
-
-				Phobia.PlayAnimate(LineFrame , SlowyTween , {
-					BackgroundTransparency = 0.650
-				})	
-				Phobia.PlayAnimate(TextInput , SlowyTween , {
-					BackgroundTransparency = 0
-				})	
-				Phobia.PlayAnimate(TextBox , SlowyTween , {
-					TextTransparency = 0.350
-				})	
-				Phobia.PlayAnimate(Icon , SlowyTween , {
-					TextTransparency = 0.350
-				})	
-
-				Phobia.PlayAnimate(ConfigBthIcon , SlowyTween , {
-					Rotation = 180
-				})	
-
-				shadow:Render(true)
-			else
-				Phobia.PlayAnimate(ConfigBthIcon , SlowyTween , {
-					Rotation = 0
-				})
-
-				Phobia.PlayAnimate(ConfigMenu , SlowyTween , {
-					BackgroundTransparency = 1,
-					Position = UDim2.fromOffset(ConfigFrame.AbsolutePosition.X + 110 , ConfigFrame.AbsolutePosition.Y + 96)
-				})	
-
-				Phobia.PlayAnimate(UIStroke_2 , SlowyTween , {
-					Transparency = 1
-				})	
-
-				Phobia.PlayAnimate(UIStroke , SlowyTween , {
-					Transparency = 1
-				})
-				Phobia.PlayAnimate(BasedLabel , SlowyTween , {
-					TextTransparency = 1
-				})	
-				Phobia.PlayAnimate(LineFrame , SlowyTween , {
-					BackgroundTransparency = 1
-				})	
-				Phobia.PlayAnimate(TextInput , SlowyTween , {
-					BackgroundTransparency = 1
-				})	
-				Phobia.PlayAnimate(TextBox , SlowyTween , {
-					TextTransparency = 1
-				})	
-				Phobia.PlayAnimate(Icon , SlowyTween , {
-					TextTransparency = 1
-				})	
-
-				shadow:Render(false)
-			end;
-		end);
-
-		Phobia:AddSignal(ConfigMenu:GetPropertyChangedSignal('BackgroundTransparency'):Connect(LPH_NO_VIRTUALIZE(function()
-			if ConfigMenu.BackgroundTransparency > 0.9 then
-				ConfigMenu.Visible = false;
-				UIListLayout.Parent = nil;
-				ConfigMenu.Parent = nil;
-			else
-
-				ConfigMenu.Visible = true;
-				UIListLayout.Parent = ConfigMenu
-
-				if Phobia.Global3DRenderMode then
-					ConfigMenu.Parent = Phobia.GlobalSurfaceGui;
-				else
-					ConfigMenu.Parent = Phobia.ScreenGui;
-				end;
-			end
-		end)))
-
-		ConfigMenu.Name = Phobia.RandomString();
-		ConfigMenu.Parent = Phobia.ScreenGui;
-		ConfigMenu.AnchorPoint = Vector2.new(0.5, 0)
-		ConfigMenu.BackgroundColor3 = Color3.fromRGB(20, 22, 27)
-		ConfigMenu.BackgroundTransparency = 0.035
-		ConfigMenu.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		ConfigMenu.BorderSizePixel = 0
-		ConfigMenu.ClipsDescendants = true
-		ConfigMenu.Position = UDim2.new(255,255,255,255)
-		ConfigMenu.Size = UDim2.new(0, 220,0, 110)
-		ConfigMenu.ZIndex = 151
-
-		UICorner.CornerRadius = UDim.new(0, 10)
-		UICorner.Parent = ConfigMenu
-
-		UIListLayout.Parent = ConfigMenu
-		UIListLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-		UIListLayout.SortOrder = Enum.SortOrder.LayoutOrder
-		UIListLayout.Padding = UDim.new(0, 4)
-
-		UIStroke.Transparency = 0.650
-		UIStroke.Color = Color3.fromRGB(45, 48, 58)
-		UIStroke.Parent = ConfigMenu
-
-		InputFrame.Name = Phobia.RandomString();
-		InputFrame.Parent = ConfigMenu
-		InputFrame.BackgroundColor3 = Color3.fromRGB(25, 27, 33)
-		InputFrame.BackgroundTransparency = 1.000
-		InputFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		InputFrame.BorderSizePixel = 0
-		InputFrame.Size = UDim2.new(1, 0, 0, 30)
-		InputFrame.ZIndex = 154
-
-		BasedLabel.Name = Phobia.RandomString();
-		BasedLabel.Parent = InputFrame
-		BasedLabel.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-		BasedLabel.BackgroundTransparency = 1.000
-		BasedLabel.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		BasedLabel.BorderSizePixel = 0
-		BasedLabel.Position = UDim2.new(0, 11, 0, 6)
-		BasedLabel.Size = UDim2.new(0,1, 0, 15)
-		BasedLabel.ZIndex = 154
-		BasedLabel.Font = Enum.Font.Gotham
-		BasedLabel.Text = "Config"
-		BasedLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
-		BasedLabel.TextSize = 13.000
-		BasedLabel.TextTransparency = 0.200
-		BasedLabel.TextXAlignment = Enum.TextXAlignment.Left
-
-		LineFrame.Name = Phobia.RandomString();
-		LineFrame.Parent = InputFrame
-		LineFrame.AnchorPoint = Vector2.new(0.5, 1)
-		LineFrame.BackgroundColor3 = Color3.fromRGB(45, 48, 58)
-		LineFrame.BackgroundTransparency = 0.650
-		LineFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		LineFrame.BorderSizePixel = 0
-		LineFrame.Position = UDim2.new(0.5, 0, 1, 0)
-		LineFrame.Size = UDim2.new(1, -20, 0, 1)
-		LineFrame.ZIndex = 154
-
-		BasedHandler.Name = Phobia.RandomString();
-		BasedHandler.Parent = InputFrame
-		BasedHandler.AnchorPoint = Vector2.new(1, 0)
-		BasedHandler.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-		BasedHandler.BackgroundTransparency = 1.000
-		BasedHandler.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		BasedHandler.BorderSizePixel = 0
-		BasedHandler.Position = UDim2.new(1, -11, 0, 2)
-		BasedHandler.Size = UDim2.new(1, -20, 0, 25)
-		BasedHandler.ZIndex = 154
-
-		UIListLayout_2.Parent = BasedHandler
-		UIListLayout_2.FillDirection = Enum.FillDirection.Horizontal
-		UIListLayout_2.HorizontalAlignment = Enum.HorizontalAlignment.Right
-		UIListLayout_2.SortOrder = Enum.SortOrder.LayoutOrder
-		UIListLayout_2.VerticalAlignment = Enum.VerticalAlignment.Center
-		UIListLayout_2.Padding = UDim.new(0, 5)
-
-		Phobia:AddSignal(UIListLayout:GetPropertyChangedSignal('AbsoluteContentSize'):Connect(LPH_NO_VIRTUALIZE(function()
-			if #ConfigLib.Signals <= 0 then
-				Phobia.PlayAnimate(ConfigMenu , SlowyTween , {
-					Size = UDim2.new(0, 220,0, UIListLayout.AbsoluteContentSize.Y + 0);
-				})
-			else
-				Phobia.PlayAnimate(ConfigMenu , SlowyTween , {
-					Size = UDim2.new(0, 220,0, UIListLayout.AbsoluteContentSize.Y + 5);
-				})
-			end;
-
-		end)));
-
-		TextInput.Name = Phobia.RandomString();
-		TextInput.Parent = BasedHandler
-		TextInput.BackgroundColor3 = Color3.fromRGB(26, 28, 36)
-		TextInput.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		TextInput.BorderSizePixel = 0
-		TextInput.ClipsDescendants = true
-		TextInput.Size = UDim2.new(0, 100, 0, 18)
-		TextInput.ZIndex = 154
-
-		UICorner_2.CornerRadius = UDim.new(0, 4)
-		UICorner_2.Parent = TextInput
-
-		UIStroke_2.Transparency = 0.650
-		UIStroke_2.Color = Color3.fromRGB(45, 48, 58)
-		UIStroke_2.Parent = TextInput
-
-		TextBox.Parent = TextInput
-		TextBox.AnchorPoint = Vector2.new(0, 0.5)
-		TextBox.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-		TextBox.BackgroundTransparency = 1.000
-		TextBox.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		TextBox.BorderSizePixel = 0
-		TextBox.Position = UDim2.new(0, 5, 0.5, 0)
-		TextBox.Size = UDim2.new(1, -5, 0, 17)
-		TextBox.ZIndex = 154
-		TextBox.ClearTextOnFocus = false
-		TextBox.Font = Enum.Font.Gotham
-		TextBox.PlaceholderText = "Config Name ..."
-		TextBox.Text = ""
-		TextBox.TextColor3 = Color3.fromRGB(255, 255, 255)
-		TextBox.TextSize = 11.000
-		TextBox.TextTransparency = 0.350
-		TextBox.TextXAlignment = Enum.TextXAlignment.Left
-
-		LoadConfig.Name = Phobia.RandomString();
-		LoadConfig.Parent = BasedHandler
-		LoadConfig.BackgroundColor3 = Color3.fromRGB(39, 40, 49)
-		LoadConfig.BackgroundTransparency = 1.000
-		LoadConfig.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		LoadConfig.BorderSizePixel = 0
-		LoadConfig.ClipsDescendants = true
-		LoadConfig.Size = UDim2.new(0, 20, 0, 18)
-		LoadConfig.ZIndex = 153
-
-		Icon.Name = Phobia.RandomString();
-		Icon.Parent = LoadConfig
-		Icon.AnchorPoint = Vector2.new(0.5, 0.5)
-		Icon.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-		Icon.BackgroundTransparency = 1.000
-		Icon.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		Icon.BorderSizePixel = 0
-		Icon.Position = UDim2.new(0.5, 0, 0.5, 0)
-		Icon.Size = UDim2.new(1, 0, 1, 0)
-		Icon.ZIndex = 153
-		Icon.Text = ""
-		Icon.TextColor3 = Color3.fromRGB(223, 223, 223)
-		Icon.TextTransparency = 0.350
-		Icon.TextWrapped = true
-		Phobia:ApplyIcon(Icon , 'plus-large' , { Size = 16 });
-
-		UICorner_3.CornerRadius = UDim.new(0, 4)
-		UICorner_3.Parent = LoadConfig
-
-		UICorner_4.CornerRadius = UDim.new(0, 10)
-		UICorner_4.Parent = InputFrame
-
-		local OpenButton = Instance.new("TextButton")
-		local UICorner = Instance.new("UICorner")
-
-		OpenButton.Name = Phobia.RandomString();
-		OpenButton.Parent = ConfigFrame
-		OpenButton.AnchorPoint = Vector2.new(0, 0.5)
-		OpenButton.BackgroundColor3 = Color3.fromRGB(20, 22, 27)
-		OpenButton.BackgroundTransparency = 1.000
-		OpenButton.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		OpenButton.BorderSizePixel = 0
-		OpenButton.Position = UDim2.new(0, 31, 0.5, 0)
-		OpenButton.Size = UDim2.new(1, -31, 1, 0)
-		OpenButton.ZIndex = 10
-		OpenButton.Font = Enum.Font.SourceSans
-		OpenButton.Text = ""
-		OpenButton.TextColor3 = Color3.fromRGB(0, 0, 0)
-		OpenButton.TextSize = 14.000
-
-		UICorner.CornerRadius = UDim.new(0, 4)
-		UICorner.Parent = OpenButton
-
-		ConfigLib.SetRender(false);
-		ConfigSignal:Connect(ConfigLib.SetRender);
-		ConfigLib.UnsafeThread = nil;
-		ConfigLib.SelectedConfig = "Default";
-
-		local UpdateSize = LPH_NO_VIRTUALIZE(function()
-			local size = TextService:GetTextSize(ConfigName.Text , ConfigName.TextSize,ConfigName.Font,Vector2.new(math.huge,math.huge));
-
-			Phobia.PlayAnimate(ConfigFrame,SlowyTween , {
-				Size = UDim2.fromOffset(size.X + 75, 30)
-			});
-		end);
-
-		UpdateSize();
-
-		function ConfigLib:GetData(performance)
-			local ikc = {};
-			
-			local cd = 0;
-			for Flag,v in next , Phobia.Flags do
-				if v and v.GetValue then
-					local data = v:GetValue();
-
-					if typeof(data) == 'Color3' then
-						table.insert(ikc,{
-							Idx = Flag,
-							Value = data:ToHex(),
-						});
+	local labels = {}
+	local multi = o.Multi == true
+	ctrl._draw = function(value)
+		text.Text = if multi
+			then (if #value == 0 then "Нет" elseif #value == 1 then value[1] else "Выбрано: " .. #value)
+			else value
+		resize()
+		for i, item in labels do
+			local checked = if multi then table.find(value, options[i]) ~= nil else options[i] == value
+			item.TextColor3 = if checked then white else textColor
+			item.TextTransparency = if multi and not checked then 0.12 else 0
+		end
+	end
+	ctrl._build = function()
+		glow(popup, muted, 5)
+		local list = new("ScrollingFrame", popup, {
+			Name = "Options",
+			ClipsDescendants = true,
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			Active = true,
+			CanvasSize = px(0, fullHeight - 2),
+			ScrollingDirection = Enum.ScrollingDirection.Y,
+			ScrollBarImageColor3 = textColor,
+			ElasticBehavior = Enum.ElasticBehavior.Never,
+		})
+		ctrl._options = list
+		for i, name in options do
+			local choice = button(list, name, 0, (i - 1) * optionHeight, 0, optionHeight)
+			choice.Size = UDim2.new(1, 0, 0, optionHeight)
+			choice.BackgroundColor3 = white
+			hover(choice, choice, "BackgroundTransparency", 1, 0.91)
+			local item = label(choice, name, 6, 0, 0, optionHeight, 15)
+			item.Size = UDim2.new(1, -12, 1, 0)
+			item.TextScaled = true
+			item.TextWrapped = false
+			new("UITextSizeConstraint", item, { MinTextSize = 9, MaxTextSize = 17 })
+			labels[i] = item
+			choice.Activated:Connect(function()
+				if multi then
+					local copy = ctrl:Get()
+					local index = table.find(copy, name)
+					if index then
+						table.remove(copy, index)
 					else
-						table.insert(ikc,{
-							Idx = Flag,
-							Value = data
-						});
-					end;
-				end;
-				
-				if performance then
-					if cd % 35 == 1 then
-						task.wait()
+						table.insert(copy, name)
 					end
-				end;
-				
-				cd += 1;
-			end;
-
-			return Phobia.Base64Encode(Encryption.new(HttpService:JSONEncode(ikc)));
-		end;
-
-		function ConfigLib:LoadData(data)
-			local coded = HttpService:JSONDecode(Encryption.reverse(Phobia.Base64Decode(data)));
-
-			for i,v in next , coded do
-				if v.Idx then
-					if Phobia.Flags[v.Idx] then
-						task.spawn(function()
-							Phobia.Flags[v.Idx]:SetValue(v.Value)
-						end)
-					end;
-				end;
-			end;
-		end;
-
-		function ConfigLib:RefreshConfig()
-			if not isfolder(Window.ConfigFolder) then
-				makefolder(Window.ConfigFolder);
-			end;
-			
-			if not isfile(Window.ConfigFolder..'/Default') then
-				writefile(Window.ConfigFolder..'/Default',ConfigLib:GetData());
-			end;
-			
-			for i,v in next,ConfigMenu:GetChildren() do
-				if string.sub(tostring(v.Name) , 1 , 9) == 'PhobiaCfg' then
-					v:Destroy();
-				end;
-			end;
-
-			for i,v in next , ConfigLib.Signals do
-				v:Disconnect();
-			end
-
-			TableClear(ConfigLib.Signals);
-
-			local ConfigList = {};
-			for i,v in next , listfiles(Window.ConfigFolder) do
-
-				local name = string.sub(v , #Window.ConfigFolder + 2);
-
-				table.insert(ConfigList , name)
-			end;
-
-			for i,ConfigNameStr in next , ConfigList do
-				local ConfigItemFrame = Instance.new("Frame")
-				local BasedHandler = Instance.new("Frame")
-				local UIListLayout = Instance.new("UIListLayout")
-				local DeleteConfig = Instance.new("Frame")
-				local Icon = Instance.new("TextLabel")
-				local UICorner = Instance.new("UICorner")
-				local LoadConfig = Instance.new("Frame")
-				local Icon_2 = Instance.new("TextLabel")
-				local UICorner_2 = Instance.new("UICorner")
-				local UICorner_3 = Instance.new("UICorner")
-				local BasedLabel = Instance.new("TextLabel")
-				local UIStroke = Instance.new("UIStroke")
-
-				ConfigItemFrame.Name = 'PhobiaCfg' .. tostring(Phobia.RandomString());
-				ConfigItemFrame.Parent = ConfigMenu
-				ConfigItemFrame.BackgroundColor3 = Color3.fromRGB(21, 20, 27)
-				ConfigItemFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
-				ConfigItemFrame.BorderSizePixel = 0
-				ConfigItemFrame.Size = UDim2.new(1, -10, 0, 30)
-				ConfigItemFrame.ZIndex = 153;
-
-				BasedHandler.Name = Phobia.RandomString();
-				BasedHandler.Parent = ConfigItemFrame
-				BasedHandler.AnchorPoint = Vector2.new(1, 0)
-				BasedHandler.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-				BasedHandler.BackgroundTransparency = 1.000
-				BasedHandler.BorderColor3 = Color3.fromRGB(0, 0, 0)
-				BasedHandler.BorderSizePixel = 0
-				BasedHandler.Position = UDim2.new(1, -11, 0, 2)
-				BasedHandler.Size = UDim2.new(1, -20, 0, 25)
-				BasedHandler.ZIndex = 153
-
-				UIListLayout.Parent = BasedHandler
-				UIListLayout.FillDirection = Enum.FillDirection.Horizontal
-				UIListLayout.HorizontalAlignment = Enum.HorizontalAlignment.Right
-				UIListLayout.SortOrder = Enum.SortOrder.LayoutOrder
-				UIListLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-				UIListLayout.Padding = UDim.new(0, 5)
-
-				DeleteConfig.Name = Phobia.RandomString();
-				DeleteConfig.Parent = BasedHandler
-				DeleteConfig.BackgroundColor3 = Color3.fromRGB(39, 40, 49)
-				DeleteConfig.BackgroundTransparency = 1.000
-				DeleteConfig.BorderColor3 = Color3.fromRGB(0, 0, 0)
-				DeleteConfig.BorderSizePixel = 0
-				DeleteConfig.ClipsDescendants = true
-				DeleteConfig.Size = UDim2.new(0, 20, 0, 18)
-				DeleteConfig.ZIndex = 153
-
-				Icon.Name = Phobia.RandomString();
-				Icon.Parent = DeleteConfig
-				Icon.AnchorPoint = Vector2.new(0.5, 0.5)
-				Icon.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-				Icon.BackgroundTransparency = 1.000
-				Icon.BorderColor3 = Color3.fromRGB(0, 0, 0)
-				Icon.BorderSizePixel = 0
-				Icon.Position = UDim2.new(0.5, 0, 0.5, 0)
-				Icon.Size = UDim2.new(1, 0, 1, 0)
-				Icon.ZIndex = 153
-				Icon.Text = ""
-				Icon.TextColor3 = Color3.fromRGB(223, 223, 223)
-				Icon.TextTransparency = 0.400
-				Icon.TextWrapped = true
-				Phobia:ApplyIcon(Icon , 'trash-can' , { Size = 15 });
-
-				UICorner.CornerRadius = UDim.new(0, 4)
-				UICorner.Parent = DeleteConfig
-
-				LoadConfig.Name = Phobia.RandomString();
-				LoadConfig.Parent = BasedHandler
-				LoadConfig.BackgroundColor3 = Color3.fromRGB(39, 40, 49)
-				LoadConfig.BackgroundTransparency = 1.000
-				LoadConfig.BorderColor3 = Color3.fromRGB(0, 0, 0)
-				LoadConfig.BorderSizePixel = 0
-				LoadConfig.ClipsDescendants = true
-				LoadConfig.Size = UDim2.new(0, 20, 0, 18)
-				LoadConfig.ZIndex = 153
-
-				Icon_2.Name = Phobia.RandomString();
-				Icon_2.Parent = LoadConfig
-				Icon_2.AnchorPoint = Vector2.new(0.5, 0.5)
-				Icon_2.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-				Icon_2.BackgroundTransparency = 1.000
-				Icon_2.BorderColor3 = Color3.fromRGB(0, 0, 0)
-				Icon_2.BorderSizePixel = 0
-				Icon_2.Position = UDim2.new(0.5, 0, 0.5, 0)
-				Icon_2.Size = UDim2.new(1, 0, 1, 0)
-				Icon_2.ZIndex = 153
-				Icon_2.Text = ""
-				Icon_2.TextColor3 = Color3.fromRGB(223, 223, 223)
-				Icon_2.TextTransparency = 0.400
-				Icon_2.TextWrapped = true
-				Phobia:ApplyIcon(Icon_2 , 'exit-rect' , { Size = 15 });
-
-				UICorner_2.CornerRadius = UDim.new(0, 4)
-				UICorner_2.Parent = LoadConfig
-
-				UICorner_3.CornerRadius = UDim.new(0, 5)
-				UICorner_3.Parent = ConfigItemFrame
-
-				BasedLabel.Name = Phobia.RandomString();
-				BasedLabel.Parent = ConfigItemFrame
-				BasedLabel.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-				BasedLabel.BackgroundTransparency = 1.000
-				BasedLabel.BorderColor3 = Color3.fromRGB(0, 0, 0)
-				BasedLabel.BorderSizePixel = 0
-				BasedLabel.Position = UDim2.new(0, 11, 0, 7)
-				BasedLabel.Size = UDim2.new(0, 1, 0, 15)
-				BasedLabel.ZIndex = 153
-				BasedLabel.Font = Enum.Font.Gotham
-				BasedLabel.Text = ConfigNameStr
-				BasedLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
-				BasedLabel.TextSize = 13.000
-				BasedLabel.TextTransparency = 0.200
-				BasedLabel.TextXAlignment = Enum.TextXAlignment.Left
-
-				UIStroke.Transparency = 0.500
-				UIStroke.Color = Color3.fromRGB(45, 48, 58)
-				UIStroke.Parent = ConfigItemFrame
-
-				local Render = LPH_NO_VIRTUALIZE(function(rst)
-					if rst then
-						Phobia.PlayAnimate(ConfigItemFrame,SlowyTween,{
-							BackgroundTransparency = 0
-						})
-
-						Phobia.PlayAnimate(Icon,SlowyTween,{
-							TextTransparency = 0.400
-						})
-
-						Phobia.PlayAnimate(Icon_2,SlowyTween,{
-							TextTransparency = 0.400
-						})
-
-						Phobia.PlayAnimate(BasedLabel,SlowyTween,{
-							TextTransparency = 0.200
-						})
-
-						Phobia.PlayAnimate(UIStroke,SlowyTween,{
-							Transparency = 0.500
-						})
-					else
-						Phobia.PlayAnimate(ConfigItemFrame,SlowyTween,{
-							BackgroundTransparency = 1
-						})
-
-						Phobia.PlayAnimate(Icon,SlowyTween,{
-							TextTransparency = 1
-						})
-
-						Phobia.PlayAnimate(Icon_2,SlowyTween,{
-							TextTransparency = 1
-						})
-
-						Phobia.PlayAnimate(BasedLabel,SlowyTween,{
-							TextTransparency = 1
-						})
-
-						Phobia.PlayAnimate(UIStroke,SlowyTween,{
-							Transparency = 1
-						})
-					end;
-				end)
-
-				Render(ConfigSignal:GetValue());
-				table.insert(ConfigLib.Signals , ConfigSignal:Connect(Render));
-
-				table.insert(ConfigLib.Signals , ConfigItemFrame.MouseEnter:Connect(LPH_NO_VIRTUALIZE(function()
-					Phobia.PlayAnimate(UIStroke,SlowyTween,{
-						Transparency = 0.25
-					})
-				end)));
-
-				table.insert(ConfigLib.Signals , ConfigItemFrame.MouseLeave:Connect(LPH_NO_VIRTUALIZE(function()
-					Phobia.PlayAnimate(UIStroke,SlowyTween,{
-						Transparency = 0.500
-					})
-				end)));
-
-				local deleter,signal = Phobia:CreateInput(DeleteConfig,function()
-					if ConfigNameStr == "Default" then
-						Logging.new("trash-can","You can't delete default config!",3.5)
-						return;
-					end;
-					
-					delfile(Window.ConfigFolder..'/'..ConfigNameStr);
-
-					UpdateSize();
-
-					ConfigLib:RefreshConfig();
-
-					Logging.new("trash-can",'Deleted '..tostring(ConfigNameStr),3.5)
-				end);
-
-
-				local _,load_signal = Phobia:CreateInput(LoadConfig,function()
-					local path = Window.ConfigFolder..'/'..ConfigNameStr;
-
-					if isfile(path) then
-						local data = readfile(path);
-
-						pcall(function() ConfigLib:LoadData(data) end);
-
-						ConfigLib.SelectedConfig = ConfigNameStr;
-						ConfigName.Text = ConfigNameStr;
-
-						UpdateSize();
-
-						ConfigLib:RefreshConfig();
-
-						Logging.new("folder",'Loaded '..tostring(ConfigNameStr),3.5)
-					end
-				end);
-
-				table.insert(ConfigLib.Signals , signal);
-				table.insert(ConfigLib.Signals , load_signal);
-
-				table.insert(ConfigLib.Signals , deleter.MouseEnter:Connect(LPH_NO_VIRTUALIZE(function()
-					Phobia.PlayAnimate(Icon,SlowyTween,{
-						TextTransparency = 0.2,
-						TextColor3 = Color3.fromRGB(223, 125, 125)
-					})
-				end)))
-
-				table.insert(ConfigLib.Signals , deleter.MouseLeave:Connect(LPH_NO_VIRTUALIZE(function()
-					Phobia.PlayAnimate(Icon,SlowyTween,{
-						TextTransparency = 0.400,
-						TextColor3 = Color3.fromRGB(223, 223, 223)
-					})
-				end)))
-
-				table.insert(ConfigLib.Signals , LoadConfig.MouseEnter:Connect(LPH_NO_VIRTUALIZE(function()
-					Phobia.PlayAnimate(Icon_2,SlowyTween,{
-						TextTransparency = 0.2,
-						TextColor3 = Phobia.AccentColor
-					})
-				end)))
-
-				table.insert(ConfigLib.Signals , LoadConfig.MouseLeave:Connect(LPH_NO_VIRTUALIZE(function()
-					Phobia.PlayAnimate(Icon_2,SlowyTween,{
-						TextTransparency = 0.400,
-						TextColor3 = Color3.fromRGB(223, 223, 223)
-					})
-				end)))
-			end;
-
-			TableClear(ConfigList);
-		end;
-		
-		task.delay(1,function()
-			if ConfigLib.SelectedConfig == "Default" then
-				local path = Window.ConfigFolder..'/Default';
-				local ConfigNameStr = "Default";
-				
-				if false then
-					local data = readfile(path);
-
-					pcall(function() ConfigLib:LoadData(data) end);
-
-					ConfigLib.SelectedConfig = ConfigNameStr;
-					ConfigName.Text = ConfigNameStr;
-
-					UpdateSize();
-
-					ConfigLib:RefreshConfig();
-
-					Logging.new("folder","Loaded Default Config",3.5);
-					
-					task.spawn(function()
-						while false do task.wait(5.75);
-							if isfile(path) and ConfigLib.SelectedConfig == "Default" then
-								writefile(Window.ConfigFolder..'/Default',ConfigLib:GetData(true));
-							end;
-						end;
-					end);
-				end;
-			end;
-		end);
-
-		local hover_write = Phobia:CreateInput(ConfigIcon,function()
-			local path = Window.ConfigFolder..'/'..(ConfigLib.SelectedConfig or "Default");
-
-			if isfile(path) then
-				writefile(Window.ConfigFolder..'/'..(ConfigLib.SelectedConfig or "Default"),ConfigLib:GetData());
-
-				Logging.new("folder",'Saved '..tostring(ConfigLib.SelectedConfig),3.5)
-			end;
-		end);
-
-		Phobia:AddSignal(hover_write.MouseEnter:Connect(LPH_NO_VIRTUALIZE(function()
-			Phobia.PlayAnimate(ConfigIcon,SlowyTween,{
-				TextTransparency = 0.1
-			})
-		end)));
-
-		Phobia:AddSignal(hover_write.MouseLeave:Connect(LPH_NO_VIRTUALIZE(function()
-			Phobia.PlayAnimate(ConfigIcon,SlowyTween,{
-				TextTransparency = 0.25
-			})
-		end)));
-
-
-		local mv = Phobia:CreateInput(LoadConfig , function()
-			local cfg_name = TextBox.Text;
-
-			if cfg_name and cfg_name:byte() and not cfg_name:find('/',1,true) and not cfg_name:find('\\',1,true) then
-				cfg_name = string.sub(cfg_name , 1 , 24);
-
-				writefile(Window.ConfigFolder..'/'..cfg_name,ConfigLib:GetData());
-				ConfigLib.SelectedConfig = cfg_name;
-				ConfigName.Text = cfg_name;
-
-				Logging.new("folder",'Created '..tostring(cfg_name),3.5)
-
-				TextBox.Text = "";
-
-				UpdateSize();
-
-				ConfigLib:RefreshConfig();
-			end;
-		end);
-
-		Phobia:AddSignal(mv.MouseEnter:Connect(function()
-			Phobia.PlayAnimate(Icon , SlowyTween , {
-				TextTransparency = 0.1
-			})
-		end))
-
-		Phobia:AddSignal(mv.MouseLeave:Connect(function()
-			Phobia.PlayAnimate(Icon , SlowyTween , {
-				TextTransparency = 0.35
-			})
-		end))
-
-		ConfigLib:RefreshConfig();
-
-		OpenButton.MouseButton1Click:Connect(LPH_NO_VIRTUALIZE(function()
-			if ConfigLib.UnsafeThread then
-				ConfigLib.UnsafeThread:Disconnect();
-				ConfigLib.UnsafeThread = nil;
-			end;
-
-			ConfigSignal:SetValue(true);
-
-			ConfigLib.UnsafeThread = UserInputService.InputBegan:Connect(function(Input)
-				if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
-					if not Phobia:IsMouseOverFrame(ConfigMenu) then
-						if ConfigLib.UnsafeThread then
-							ConfigLib.UnsafeThread:Disconnect();
-							ConfigLib.UnsafeThread = nil;
-						end;
-
-						ConfigSignal:SetValue(false);
-					end;
-				end;
+					ctrl:Set(copy)
+				else
+					ctrl:Expand(false)
+					ctrl:Set(name)
+				end
 			end)
-		end));
+		end
+	end
+end
 
-		return ConfigLib;
-	end;
-
-	Window:_InitConfig();
-
-	local UserSettings = Phobia:CreateOptionWindow(BottomFrame , BottomFrame.ZIndex + 13);
-	local reciveSignal;
-	Phobia:CreateInput(BottomFrame , LPH_NO_VIRTUALIZE(function()
-		if reciveSignal then
-			reciveSignal:Disconnect();
-			reciveSignal = nil;	
-		end;
-
-		UserSettings.Signal:SetValue(true);
-
-		reciveSignal = UserInputService.InputBegan:Connect(function(Input)
-			if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
-				if not Phobia:IsMouseOverFrame(UserSettings.Root) and not Phobia:IsMouseOverFrame(BottomFrame) and not Phobia.IsMosueOverOtherFrame then
-					if reciveSignal then
-						reciveSignal:Disconnect();
-						reciveSignal = nil;	
-					end;
-
-					UserSettings.Signal:SetValue(false);
+function Module:Dropdown(o)
+	local options = o.Options
+	assert(options and #options > 0, "Dropdown needs options")
+	local multi = o.Multi == true
+	local ctrl = addRow(self, if multi then "Multi" else "Dropdown", o, 46)
+	dropdown(ctrl, o, options)
+	ctrl._normalize = function(v)
+		if multi then
+			if type(v) ~= "table" then
+				return nil
+			end
+			local selected = {}
+			for _, name in options do
+				if table.find(v, name) then
+					table.insert(selected, name)
 				end
 			end
-		end);
-	end))
-
-	-- [v19.7] АВТО-ПРИМЕНЕНИЕ КОНФИГА ОТКЛЮЧЕНО (запрос пользователя).
-	-- Это жило ВНУТРИ встроенной UI-библиотеки, а не в коде хаба: через 2с
-	-- после инжекта она сама читала Phobia/Configs/Default и применяла все
-	-- флаги, поэтому тумблеры включались сами. Авто-СОХРАНЕНИЕ ниже оставлено.
-	-- (загрузка теперь только вручную кнопкой Load Config)
-	task.spawn(function()
-		while false do
-			pcall(function()
-				writefile(Window.ConfigFolder..'/Default', ConfigLib:GetData());
-			end);
-		end;
-	end);
-	LocalPlayer.AncestryChanged:Connect(function()
-		if false then
-			pcall(function()
-				writefile(Window.ConfigFolder..'/Default', ConfigLib:GetData());
-			end);
-		end;
-	end);
-
-	Window.UserSettings = UserSettings;
-
-	function Window:SetAccount(Config)
-		Config = Phobia:ProcessParams(Config , {
-			Profile = nil,
-			Username = LocalPlayer.DisplayName,
-			Expires = "Never",
-		});
-
-		AccountName.Text = Config.Username;
-		Phobia:ApplyIcon(AccountProfile , 'user' , { Size = 22 , Color = Color3.fromRGB(190, 190, 200) , Transparency = 0.25 });
-		ExpireLabel.Text = Config.Expires;
-
-		Window.Username = Config.Username or Window.Username;
-		Window.Profile = Config.Profile or Window.Profile;
-		Window.Expires = Config.Expires or Window.Expires;
-
-		if Window.UserSettings.UserFrame then
-			Window.UserSettings.UserFrame:SetUsername(Window.Username);
-			Window.UserSettings.UserFrame:SetProfile(Window.Profile);
-			Window.UserSettings.UserFrame:SetExpires(Window.Expires);
-		else
-			Window.UserSettings.UserFrame = UserSettings:AddUserFrame(Window.Username , Window.Profile , Window.Expires);
-		end;
-	end;
-
-	function Window:SetSize(newsize)
-		Window.Size = newsize;
-
-		if Window.Signal:GetValue() then
-			Phobia.PlayAnimate(WindowFrame , VSlowTween , {
-				Size = Window.Size
-			})
+			return selected
 		end
-	end;
+		return if table.find(options, v) then v else nil
+	end
+	ctrl:Set(o.Default or (if multi then {} else options[1]), true)
+	assert(ctrl.Value ~= nil, "Invalid dropdown default")
+	return ctrl
+end
+function Module:Input(o)
+	local ctrl = addRow(self, "Input", o, 67)
+	label(ctrl.Row, o.Name, 12, 0, 274, 25, 14, gray)
+	local bg = panel(ctrl.Row, "Input", 12, 27, 274, 32, track, 6)
+	border(bg)
+	local box = field(bg, "Value", 8, 0, 256, 32, 13, o.Placeholder)
+	ctrl.Box = box
+	box.PlaceholderColor3 = gray
+	ctrl._normalize = function(v)
+		if type(v) == "string" then
+			return v
+		end
+		return nil
+	end
+	ctrl._draw = function(v)
+		box.Text = v
+	end
+	box.FocusLost:Connect(function()
+		ctrl:Set(box.Text)
+	end)
+	ctrl:Set(o.Default or "", true)
+	return ctrl
+end
+function Module:Button(o)
+	local ctrl = addRow(self, "Button", o, 44)
+	local btn, caption = pill(ctrl, self.Window, 12, 6, 274, 32, o.Name)
+	if o.Icon then
+		icon(btn, o.Icon, 9, 7, 18, white)
+		caption.Position = px(31, 0)
+		caption.Size = px(212, 32)
+	end
+	btn.Activated:Connect(function()
+		call(ctrl.Callback, ctrl)
+	end)
+	return ctrl
+end
+function Control:_showKey(waiting)
+	self.KeyText.Text = if waiting
+		then "..."
+		elseif self.Key == Enum.KeyCode.Unknown then "—"
+		else self.Key.Name
+end
+function Control:SetKey(key)
+	self.Key = key or Enum.KeyCode.Unknown
+	self:_showKey(false)
+end
+function Control:_fire()
+	call(self.Callback, self.Key, self)
+end
+function Module:Keybind(o)
+	local ctrl = addRow(self, "Keybind", o, 46)
+	label(ctrl.Row, o.Name, 12, 0, 153, 46, 14, gray)
+	local key, text = pill(ctrl, self.Window, 170, 11, 116, 25, "")
+	ctrl.KeyText = text
+	ctrl:SetKey(o.Default)
+	table.insert(self.Window._bindings, ctrl)
+	key.Activated:Connect(function()
+		self.Window:_beginBind(ctrl)
+	end)
+	return ctrl
+end
+local function checker(parent, w, h)
+	local base = panel(parent, "Checker", 0, 0, w, h, rgb(71, 73, 81), 3)
+	local step = h / 2
+	for x = 0, math.ceil(w / step) - 1 do
+		panel(base, "Square", x * step, x % 2 * step, math.min(w - x * step, step), step, rgb(141, 144, 157))
+	end
+	return base
+end
 
-	Window:SetAccount();
+function Control:GetOpacity()
+	return self.Opacity
+end
+function Control:SetOpacity(value, silent)
+	if not self.Opacity or type(value) ~= "number" or value ~= value then
+		return
+	end
+	value = math.clamp(value, 0, 1)
+	if self.Opacity == value then
+		return
+	end
+	self.Opacity = value
+	self._draw(self.Value)
+	if not silent then
+		call(self.Callback, self.Value, self, value)
+	end
+end
+function Control:SetColor(col, opacity, silent)
+	if self.Kind ~= "ColorPicker" or typeof(col) ~= "Color3" then
+		return
+	end
+	local previous, alpha = self.Value, self.Opacity
+	if self.Opacity and type(opacity) == "number" and opacity == opacity then
+		self.Opacity = math.clamp(opacity, 0, 1)
+	end
+	self:Set(col, true)
+	if previous == col then
+		self._draw(col)
+	end
+	if not silent and (previous ~= col or alpha ~= self.Opacity) then
+		call(self.Callback, self.Value, self, self.Opacity)
+	end
+end
 
-	Phobia:AddSignal(UserInputService.InputBegan:Connect(LPH_NO_VIRTUALIZE(function(value,ISTYPING)
-		if value.KeyCode == Window.Keybind or value.KeyCode.Name == Window.Keybind then
-			if not ISTYPING then
-				Window:ToggleInterface()
+local function floatingPicker(ctrl, chip, picker)
+	local win = ctrl.Window
+	ctrl._content = picker
+	ctrl.Expanded = false
+	picker.Visible = false
+	picker.Active = true
+	picker.ZIndex = 10
+	picker.AnchorPoint = Vector2.new(0.5, 0.5)
+	local pop = new("UIScale", picker, { Scale = 1 })
+	function ctrl:_placePicker()
+		local scale = math.max(win.Scale.Scale * win.Pop.Scale, 0.01)
+		local origin = win.Stage.AbsolutePosition
+		local point = chip.AbsolutePosition + chip.AbsoluteSize * 0.5
+		local bounds = ctrl.Module.Scroll
+		local delta = point.Y - bounds.AbsolutePosition.Y
+		if delta < 0 or delta > bounds.AbsoluteSize.Y then
+			self:Expand(false, true)
+			return
+		end
+		local p = (point - origin) / scale
+		local w, h = picker.Size.X.Offset, picker.Size.Y.Offset
+		local left, top = (7 - origin.X) / scale, (7 - origin.Y) / scale
+		local right = left + (win.Root.AbsoluteSize.X - 14) / scale
+		local bottom = top + (win.Root.AbsoluteSize.Y - 14) / scale
+		local forward = p.X + w + 50 <= right
+		local x = if forward then p.X + 50 else p.X - 50 - w
+		x = math.clamp(x, left, math.max(left, right - w))
+		local y = math.clamp(p.Y - 7, top, math.max(top, bottom - h))
+		local pos = px(x + w / 2, y + h / 2)
+		if
+			ctrl._linkPoint == p
+			and ctrl._linkPosition == pos
+			and ctrl._linkOwner == self
+			and ctrl._linkHeight == h
+		then
+			return
+		end
+		ctrl._linkPoint, ctrl._linkPosition, ctrl._linkOwner, ctrl._linkHeight = p, pos, self, h
+		picker.Position = pos
+		local a = Vector2.new(p.X + (if forward then 12 else -12), p.Y)
+		local b = Vector2.new(if forward then x else x + w, y + 54)
+		local last = a
+		for i, seg in ctrl._curve do
+			local t = i / #ctrl._curve
+			local nextPoint = Vector2.new(a.X + (b.X - a.X) * t, a.Y + (b.Y - a.Y) * t * t * (3 - 2 * t))
+			local d = nextPoint - last
+			seg.Position = px(last.X + d.X / 2, last.Y + d.Y / 2)
+			seg.Size = px(d.Magnitude + 0.9, 1.8)
+			seg.Rotation = math.deg(math.atan2(d.Y, d.X))
+			last = nextPoint
+		end
+	end
+	function ctrl:_float(open, instant)
+		if open then
+			win._picker = self
+			win._pickers[self] = true
+			win:_focus(self.Module)
+			win._paletteZ = (win._paletteZ or 10) + 2
+			picker.ZIndex = win._paletteZ
+			if not ctrl._curve then
+				ctrl._curve = {}
+				for i = 1, 16 do
+					local seg = panel(win.Stage, "Link", 0, 0, 1, 1, textColor)
+					seg.AnchorPoint = Vector2.new(0.5, 0.5)
+					seg.ZIndex = 9
+					ctrl._curve[i] = seg
+				end
 			end
-		end;
-	end)));
-
-	function Window:ToggleInterface()
-		Window.Signal:SetValue(not Window.Signal:GetValue());
-
-		if Window.__3DRender then
-			Window.Load3DBlock();
-		end;
-	end;
-
-	function Window:Watermark()
-		if Phobia.__WatermarkCache then
-			return Phobia.__WatermarkCache;
-		end;
-
-		local Watermark_lb = {};
-		local Watermark = Instance.new("Frame")
-		local UICorner = Instance.new("UICorner")
-		local UIListLayout = Instance.new("UIListLayout")
-		local Shadow = Phobia:CreateShadow(Watermark);
-
-		Watermark.Name = Phobia.RandomString();
-		Watermark.Parent = Phobia.ScreenGui
-		Watermark.AnchorPoint = Vector2.new(1, 0)
-		Watermark.BackgroundColor3 = Phobia.MainColor
-		Watermark.BackgroundTransparency = 0.200
-		Watermark.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		Watermark.BorderSizePixel = 0
-		Watermark.ClipsDescendants = true
-		Watermark.Position = UDim2.new(1, -10, 0, 10)
-		Watermark.Size = UDim2.new(0, 120, 0, 30)
-		Watermark.ZIndex = 16
-
-		UICorner.CornerRadius = UDim.new(0, 25)
-		UICorner.Parent = Watermark
-
-		UIListLayout.Parent = Watermark
-		UIListLayout.FillDirection = Enum.FillDirection.Horizontal
-		UIListLayout.SortOrder = Enum.SortOrder.LayoutOrder
-		UIListLayout.HorizontalAlignment = Enum.HorizontalAlignment.Right
-
-		local empty_space = Instance.new('Frame');
-
-		empty_space.Size = UDim2.fromOffset(15,0);
-		empty_space.BackgroundTransparency = 1;
-		empty_space.Parent = Watermark;
-		empty_space.LayoutOrder = 5;
-
-		Watermark:GetPropertyChangedSignal('BackgroundTransparency'):Connect(LPH_NO_VIRTUALIZE(function()
-			if Watermark.BackgroundTransparency > 0.9 then
-				Watermark.Visible = false;
-				Watermark.Parent = nil;
-			else
-				Watermark.Parent = Phobia.ScreenGui
-				Watermark.Visible = true;
-			end;
-		end));
-
-		UIListLayout:GetPropertyChangedSignal('AbsoluteContentSize'):Connect(LPH_NO_VIRTUALIZE(function()
-			Phobia.PlayAnimate(Watermark , SlowyTween , {
-				Size = UDim2.new(0, UIListLayout.AbsoluteContentSize.X + 5, 0, 30)
-			})
-		end));
-
-		Phobia.__WatermarkCache = Watermark_lb;
-
-		Shadow:Render(true);
-
-		Watermark_lb.Renders = {};
-		Watermark_lb.Status = true;
-
-		function Watermark_lb:SetRender(value)
-			Watermark_lb.Status = value;
-
-			if value then
-				Phobia.PlayAnimate(Watermark,SlowyTween , {
-					BackgroundTransparency = 0.200
-				})
-
-				Shadow:Render(true);
-
-				for i,v in next , Watermark_lb.Renders do
-					pcall(v,true);
-				end;
-			else
-				Phobia.PlayAnimate(Watermark,SlowyTween , {
-					BackgroundTransparency = 1
-				})
-
-				Shadow:Render(false);
-
-				for i,v in next , Watermark_lb.Renders do
-					pcall(v,false);
-				end;
+			win._curve = ctrl._curve
+			self:_placePicker()
+			if not self.Expanded then
+				return
 			end
-		end;
+		else
+			win._pickers[self] = nil
+			if win._picker == self then
+				win._picker = next(win._pickers)
+			end
+		end
+		for _, seg in ctrl._curve or {} do
+			seg.Visible = open
+			seg.ZIndex = picker.ZIndex - 1
+		end
+		bounce(win, picker, pop, open, instant)
+	end
+end
 
-		function Watermark_lb:AddBlock(IconStr , Name)
-			local InnerBlock = {};
+function Module:ColorPicker(o)
+	local win = self.Window
+	local ctrl = addRow(self, "ColorPicker", o, 42)
+	local default = o.Default or win.From
+	if o.Opacity ~= nil then
+		ctrl.Opacity = math.clamp(o.Opacity, 0, 1)
+	end
+	local initialOpacity = ctrl.Opacity
+	local caption = label(ctrl.Row, o.Name, 12, 0, 236, 42, 14, gray)
+	caption.TextWrapped = true
+	local chip = round(button(ctrl.Row, "Color", 261, 14, 25, 14), 3)
+	chip.BackgroundTransparency = 0
+	new("UIGradient", chip, { Color = ColorSequence.new(white, rgb(133, 133, 133)) })
+	local aura = glow(chip, default, 3)
+	local picker = panel(win.Stage, "Picker", 0, 0, 220, 216, black, 15)
+	floatingPicker(ctrl, chip, picker)
+	local function swatch(col)
+		chip.BackgroundColor3 = col
+		for _, edge in aura do
+			edge.Color = col
+		end
+	end
+	ctrl._normalize = function(col)
+		return if typeof(col) == "Color3" then col else nil
+	end
+	ctrl._draw = swatch
+	local function show(advanced)
+		if ctrl.Expanded and advanced == ctrl._advanced then
+			ctrl:Expand(false)
+			return
+		end
+		ctrl._advanced = advanced
+		if not ctrl.Expanded then
+			ctrl:Expand(true)
+		end
+		if not ctrl.Expanded then
+			return
+		end
+		local extra = if initialOpacity then 24 else 0
+		picker.Size = px(220, if advanced then 284 + extra else 216)
+		picker.Advanced.Visible = advanced
+		ctrl:_placePicker()
+	end
+	chip.Activated:Connect(function()
+		show(false)
+	end)
+	chip.MouseButton2Click:Connect(function()
+		show(true)
+	end)
+	ctrl._build = function()
+		shadow(picker, 220, 216, 15)
+		local surface = panel(picker, "SaturationValue", 11, 10, 198, 130, white, 9)
+		local saturation = panel(surface, "White", 0, 0, 198, 130, white, 9)
+		new("UIGradient", saturation, { Transparency = NumberSequence.new(0, 1) })
+		local value = panel(surface, "Black", 0, 0, 198, 130, rgb(0, 0, 0), 9)
+		new("UIGradient", value, { Transparency = NumberSequence.new(1, 0), Rotation = 90 })
+		border(surface, line, 2)
+		local cursor = panel(surface, "Cursor", 0, 0, 10, 10, textColor, 5)
+		cursor.AnchorPoint = Vector2.new(0.5, 0.5)
+		local rainbow = panel(picker, "Spectrum", 16, 156, 192, 8)
+		local hue = icon(rainbow, "Hue", 0, 0, 192)
+		hue.Size = full
+		round(hue, 4)
+		local function indicator(bar)
+			local outer = panel(bar, "Thumb", 0, 0, 18, 18, textColor, 9)
+			outer.AnchorPoint = Vector2.new(0.5, 0.5)
+			return outer
+		end
+		local thumb = indicator(rainbow)
+		local extra = if initialOpacity then 24 else 0
+		local advanced = panel(picker, "Advanced", 0, 212, 220, 70 + extra)
+		advanced.Visible = false
+		local alphaBar, alphaColor, alphaThumb
+		if initialOpacity then
+			alphaBar = panel(advanced, "Opacity", 16, 3, 192, 12)
+			checker(alphaBar, 192, 12)
+			alphaColor = panel(alphaBar, "Tint", 0, 0, 192, 12, white, 3)
+			new("UIGradient", alphaColor, { Transparency = NumberSequence.new(1, 0) })
+			alphaThumb = indicator(alphaBar)
+		end
 
-			local Frame = Instance.new("Frame")
-			local Content = Instance.new("TextLabel")
-			local Icon = Instance.new("TextLabel")
-
-			Frame.Parent = Watermark
-			Frame.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-			Frame.BackgroundTransparency = 1.000
-			Frame.BorderColor3 = Color3.fromRGB(0, 0, 0)
-			Frame.BorderSizePixel = 0
-			Frame.Size = UDim2.new(0, 50, 0, 30)
-
-			Content.Name = Phobia.RandomString();
-			Content.Parent = Frame
-			Content.AnchorPoint = Vector2.new(0, 0.5)
-			Content.BackgroundColor3 = Color3.fromRGB(186, 186, 186)
-			Content.BackgroundTransparency = 1.000
-			Content.BorderColor3 = Color3.fromRGB(0, 0, 0)
-			Content.BorderSizePixel = 0
-			Content.Position = UDim2.new(0, 35, 0.5, 0)
-			Content.Size = UDim2.new(0, 1, 0, 25)
-			Content.ZIndex = 17
-			Content.Font = Enum.Font.GothamMedium
-			Content.Text = Name
-			Content.TextColor3 = Color3.fromRGB(186, 186, 186)
-			Content.TextSize = 15.000
-			Content.TextTransparency = 0.200
-			Content.TextXAlignment = Enum.TextXAlignment.Left
-
-			Icon.Name = Phobia.RandomString();
-			Icon.Parent = Frame
-			Icon.AnchorPoint = Vector2.new(0, 0.5)
-			Icon.BackgroundColor3 = Color3.fromRGB(186, 186, 186)
-			Icon.BackgroundTransparency = 1.000
-			Icon.BorderColor3 = Color3.fromRGB(0, 0, 0)
-			Icon.BorderSizePixel = 0
-			Icon.Position = UDim2.new(0, 10, 0.5, 0)
-			Icon.Size = UDim2.new(0, 20, 0, 20)
-			Icon.ZIndex = 17
-			Icon.Text = "";
-			Icon.TextColor3 = Phobia.AccentColor
-			Icon.TextTransparency = 0.250
-			Icon.TextWrapped = true
-			Phobia:ApplyIcon(Icon , IconStr , { Size = 17 });
-
-			InnerBlock.Update = LPH_NO_VIRTUALIZE(function(value)
-				local size = TextService:GetTextSize(Content.Text , Content.TextSize,Content.Font,Vector2.new(math.huge,math.huge))
-
-				if InnerBlock.Visible then
-					Phobia.PlayAnimate(Frame,VSlowTween,{
-						Size = UDim2.new(0, size.X + 35, 0, 30)
-					})
+		local inputs = {}
+		local function channel(name, x, w, color)
+			local box = panel(advanced, name, x, extra, w, 28, track, 5)
+			local ring = border(box, line, 1)
+			label(box, if name == "Hex" then "#" else name, 3, 0, 16, 28, 12, color, center)
+			local input = field(box, "Value", 18, 0, w - 18, 28, 10, "")
+			input.TextXAlignment = center
+			input.Focused:Connect(function()
+				tween(ring, { Color = win.From })
+			end)
+			input.FocusLost:Connect(function()
+				tween(ring, { Color = line })
+				local text = input.Text:match("^%s*(.-)%s*$")
+				if name == "Hex" then
+					text = text:gsub("^#", "")
+					if #text == 3 then
+						text = text:gsub(".", "%0%0")
+					end
+					if (#text == 6 or (#text == 8 and ctrl.Opacity)) and text:match("^%x+$") then
+						local opacity = if #text == 8 then tonumber(text:sub(7), 16) / 255 else ctrl.Opacity
+						ctrl:SetColor(Color3.fromHex(text:sub(1, 6)), opacity)
+					end
 				else
-					Phobia.PlayAnimate(Frame,VSlowTween,{
-						Size = UDim2.new(0, 0, 0, 30)
-					})
-				end;
-			end);
+					local n = tonumber(text)
+					if n and n == n then
+						local c = ctrl.Value
+						local ch = math.clamp(math.round(n), 0, 255) / 255
+						ctrl:Set(
+							Color3.new(
+								if name == "R" then ch else c.R,
+								if name == "G" then ch else c.G,
+								if name == "B" then ch else c.B
+							)
+						)
+					end
+				end
+				ctrl._draw(ctrl.Value)
+			end)
+			inputs[name] = input
+		end
+		channel("Hex", 6, 84, gray)
+		channel("R", 92, 40, rgb(255, 111, 125))
+		channel("G", 134, 39, rgb(100, 236, 163))
+		channel("B", 175, 40, rgb(116, 173, 255))
+		local function action(parent, name, x, y, w, caption, fn)
+			local btn = round(button(parent, name, x, y, w, 25), 9)
+			btn.BackgroundTransparency = 0
+			btn.BackgroundColor3 = line
+			hover(btn, btn, "BackgroundColor3", line, rgb(40, 42, 49))
+			label(btn, caption, 2, 0, w - 4, 25, 15, gray, center)
+			btn.Activated:Connect(fn)
+		end
+		action(picker, "Copy", 11, 180, 94, "Copy", function()
+			win._copied = { ctrl.Value, ctrl.Opacity }
+		end)
+		action(picker, "Paste", 115, 180, 94, "Paste", function()
+			if win._copied then
+				ctrl:SetColor(win._copied[1], win._copied[2])
+			end
+		end)
+		action(advanced, "Reset", 11, 36 + extra, 198, "Сброс", function()
+			ctrl:SetColor(default, initialOpacity)
+		end)
+		local h, s, v = 0, 1, 1
+		local function refresh()
+			cursor.Position = UDim2.fromScale(s, 1 - v)
+			thumb.Position = UDim2.fromScale(huePosition(h), 0.5)
+			surface.BackgroundColor3 = Color3.fromHSV(h, 1, 1)
+		end
+		ctrl._draw = function(col)
+			local hueValue, sat, val = col:ToHSV()
+			if sat > 0 and val > 0 then
+				h = hueValue
+			end
+			if val > 0 then
+				s = sat
+			end
+			v = val
 
-			InnerBlock.Visible = true;
+			swatch(col)
+			if ctrl.Opacity then
+				alphaColor.BackgroundColor3 = col
+				alphaThumb.Position = UDim2.fromScale(ctrl.Opacity, 0.5)
+			end
+			inputs.Hex.Text = col:ToHex():upper()
+				.. (if ctrl.Opacity then string.format("%02X", math.round(ctrl.Opacity * 255)) else "")
+			for _, k in { "R", "G", "B" } do
+				inputs[k].Text = tostring(math.round(col[k] * 255))
+			end
+			refresh()
+		end
+		for _, bar in { rainbow, surface, alphaBar } do
+			local pad = if bar == surface then 0 else 6
+			drag(
+				win,
+				button(bar, "Choose", 0, -pad, bar.Size.X.Offset, bar.Size.Y.Offset + pad * 2),
+				function(p)
+					local function set(q)
+						if bar == alphaBar then
+							ctrl:SetOpacity(fraction(q, bar))
+							return
+						end
+						if bar == rainbow then
+							h = math.min(hueAt(fraction(q, bar)), 0.99999)
+						else
+							s = fraction(q, bar)
+							v = 1
+								- math.clamp(
+									(q.Y - bar.AbsolutePosition.Y) / math.max(bar.AbsoluteSize.Y, 1),
+									0,
+									1
+								)
+						end
+						ctrl:Set(Color3.fromHSV(h, s, v))
+						refresh()
+					end
+					set(p)
+					return set
+				end,
+				self.Scroll
+			)
+		end
+	end
+	ctrl:Set(default, true)
+	return ctrl
+end
 
-			InnerBlock.Update();
+-- The HUD lives outside the menu's scale and visibility hierarchy.
+local HUD = {}
+HUD.__index = HUD
+local function hudInk(hud, widget, object, corners, span)
+	local ink = hud.Window:_paint(object, 0, corners, nil, span)
+	hud._inks[ink] = widget
+	return ink
+end
 
-			function InnerBlock:SetVisible(v)
-				InnerBlock.Visible = v;
+-- The width follows the longest binding, including its bracketed key.
+local function textWidth(text, size)
+	return safeTextWidth(text, size)
+end
 
-				if Watermark_lb.Status then
-					InnerBlock.SetRender(v);
-				end;
+local function bindRow(hud, id)
+	local box = panel(hud._list, "Binding", 0, 0, 0, 26)
+	box.Size = UDim2.new(1, 0, 0, 26)
+	box.ClipsDescendants = true
+	local caption = label(box, "", 6, 0, 120, 26, 14)
+	local key = label(box, "", 0, 0, 50, 26, 14, textColor, right)
+	caption.AnchorPoint = Vector2.new(0, 1)
+	caption.Position = UDim2.new(0, 6, 1, 0)
+	key.AnchorPoint = Vector2.new(1, 1)
+	key.Position = UDim2.new(1, -6, 1, 0)
+	return { Box = box, Name = caption, Key = key, Progress = 0, Id = id }
+end
 
-				InnerBlock.Update();
-			end;
+function HUD:_bindings(allowed)
+	local pending = {}
+	for _, row in self._rows do
+		pending[row.Id] = row
+	end
+	local width = self._minWidth
+	local count = 0
+	local function include(id, name, key)
+		local row = pending[id]
+		if not row then
+			row = bindRow(self, id)
+			table.insert(self._rows, row)
+		end
+		pending[id] = nil
+		row.Active = true
+		count += 1
+		local shortcut = "[" .. (if typeof(key) == "EnumItem" then key.Name else tostring(key)) .. "]"
+		if row.Name.Text ~= name or row.Key.Text ~= shortcut then
+			row.Name.Text = name
+			row.Key.Text = shortcut
+			local keyWidth = textWidth(shortcut, 16) + 6
+			row.Key.Size = px(keyWidth, 26)
+			row.Name.Size = UDim2.new(1, -keyWidth - 20, 0, 26)
+			row.Width = textWidth(name, 16) + keyWidth + 54
+		end
+		width = math.max(width, row.Width)
+	end
+	if allowed then
+		if self._keys then
+			for i, entry in self._keys do
+				include(entry.Id or (entry.Name .. "#" .. i), entry.Name, entry.Key)
+			end
+		else
+			for _, item in self.Window._bindings do
+				if item.Enabled and item.Key ~= Enum.KeyCode.Unknown then
+					include(item, item.Name, item.Key)
+				end
+			end
+		end
+	end
+	-- Keep the last rows intact while the whole panel scales out.
+	if count > 0 then
+		for _, row in pending do
+			row.Active = false
+		end
+		self._widthGoal = math.min(width, 360)
+		if self._progress == 0 then
+			self._width = self._widthGoal
+			for _, row in self._rows do
+				row.Progress = if row.Active then 1 else 0
+			end
+		end
+	elseif allowed and self.Window.Visible then
+		for _, row in self._rows do
+			row.Active = false
+		end
+		self._widthGoal = self._widthGoal or self._minWidth
+		self._width = self._width or self._widthGoal
+	end
+	self._open = allowed and (count > 0 or self.Window.Visible)
+	self._moving = true
+	self:_animateKeys(0)
+end
 
-			InnerBlock.SetRender = LPH_NO_VIRTUALIZE(function(value)
-				if value and InnerBlock.Visible then
-					Phobia.PlayAnimate(Content,SlowyTween , {
-						TextTransparency = 0.200
-					})
+-- Reverse the same normalized curve in place on rapid toggles. Keep the
+-- resolution scale on the parent and animate the surface about its centre.
+function HUD:_animateKeys(dt)
+	local instant = not self.Window.Animations
+	local goal = if self._open then 1 else 0
+	local delta = if self._open then dt / 0.32 else -dt / 0.25
+	local p = if instant then goal else math.clamp(self._progress + delta, 0, 1)
+	self._progress = p
+	self.Keybinds.Visible = self._open or p > 0
+	self.Root.Visible = self._shown or self.Keybinds.Visible
+	local moving = p ~= goal
+	if not self.Keybinds.Visible then
+		self._moving = false
+		self._pop.Scale = 0.01
+		return
+	end
+	local t = p - 1
+	self._pop.Scale = math.max(0.01, 1 + 2.7 * t * t * t + 1.7 * t * t)
+	if self._open then
+		local width = self._width + (self._widthGoal - self._width) * (1 - math.exp(-dt * 18))
+		self._width = if instant or math.abs(width - self._widthGoal) < 0.5 then self._widthGoal else width
+		moving = moving or self._width ~= self._widthGoal
+		for i = #self._rows, 1, -1 do
+			local row = self._rows[i]
+			local target = if row.Active then 1 else 0
+			row.Progress = if instant
+				then target
+				else math.clamp(row.Progress + (if row.Active then dt / 0.19 else -dt / 0.15), 0, 1)
+			moving = moving or row.Progress ~= target
+			if not row.Active and row.Progress == 0 then
+				row.Box:Destroy()
+				table.remove(self._rows, i)
+			end
+		end
+	end
+	local y = 0
+	for _, row in self._rows do
+		local f = row.Progress
+		local height = 26 * f * f * (3 - 2 * f)
+		row.Box.Position = px(0, math.round(y))
+		row.Box.Size = UDim2.new(1, 0, 0, math.round(height))
+		row.Name.TextTransparency = 1 - f
+		row.Key.TextTransparency = 1 - f
+		y += height
+	end
+	local size = px(math.round(self._width), 32 + math.round(y))
+	if self.Keybinds.Size ~= size then
+		self.Keybinds.Size = size
+		self:_fitKeys()
+	end
+	self._moving = moving
+end
 
-					Phobia.PlayAnimate(Icon,SlowyTween , {
-						TextTransparency = 0.250
-					})
-				else
+function HUD:_sync()
+	self._dirty = false
+	local show = self.Visible and (not self.Module or self.Module:Get())
+	local gameplay = show and (not self.Window.Visible or self.ShowInMenu)
+	local function selected(key)
+		return not self.Elements or table.find(self.Elements.Value, key) ~= nil
+	end
+	self._shown = show
+	self.Watermark.Visible = show and not self._hidden.Watermark and selected("Ватермарк")
+	local dimmed = self.Window.Visible and not self.ShowInMenu
+	if self._dimmed ~= dimmed then
+		self._dimmed = dimmed
+		tween(
+			self._title,
+			{ TextTransparency = if dimmed then 0.62 else 0 },
+			if self.Window.Animations then 0.18 else 0
+		)
+	end
+	self:_bindings(gameplay and not self._hidden.Keybinds and selected("Кей-бинды"))
+	local y = 0
+	for i = #self._stats, 1, -1 do
+		local row = self._stats[i]
+		row.Frame.Visible = selected(row.Option) and not self._hidden[row.Id]
+		if row.Frame.Visible then
+			y += 18
+			row.Frame.Position = UDim2.new(0, 0, 1, -y)
+		end
+	end
+	self.Stats.Visible = gameplay and not self._hidden.Stats and y > 0
+	if not self.Stats.Visible then
+		self._frames, self._seconds = 0, 0
+	end
+	self:_paint()
+end
 
-					Phobia.PlayAnimate(Content,SlowyTween , {
-						TextTransparency = 1
-					})
+local function escapeText(text)
+	return (tostring(text):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"))
+end
 
-					Phobia.PlayAnimate(Icon,SlowyTween , {
-						TextTransparency = 1
-					})
-				end;
-			end);
+function HUD:_clampPosition(name)
+	local viewport = self.Window.Root.AbsoluteSize
+	if viewport.X <= 0 or viewport.Y <= 0 then
+		return
+	end
+	local frame, scale = self[name], self._scales[name].Scale
+	local pos, anchor = frame.Position, frame.AnchorPoint
+	local width, height = frame.Size.X.Offset * scale, frame.Size.Y.Offset * scale
+	local x, y = viewport.X * pos.X.Scale + pos.X.Offset, viewport.Y * pos.Y.Scale + pos.Y.Offset
+	local minX, minY = 6 + width * anchor.X, 6 + height * anchor.Y
+	local maxX = math.max(minX, viewport.X - 6 - width * (1 - anchor.X))
+	local maxY = math.max(minY, viewport.Y - 6 - height * (1 - anchor.Y))
+	local target = UDim2.new(
+		pos.X.Scale,
+		math.clamp(x, minX, maxX) - viewport.X * pos.X.Scale,
+		pos.Y.Scale,
+		math.clamp(y, minY, maxY) - viewport.Y * pos.Y.Scale
+	)
+	if target ~= pos then
+		frame.Position = target
+	end
+end
 
-			table.insert(Watermark_lb.Renders,InnerBlock.SetRender);
+function HUD:SetPosition(name, position)
+	assert(self._scales[name], "Unknown HUD element")
+	assert(typeof(position) == "UDim2", "Expected a UDim2 position")
+	self._placed[name] = true
+	self[name].Position = position
+	self:_clampPosition(name)
+end
 
-			function InnerBlock:SetText(t)
-				Content.Text = t;
+function HUD:_dragWidget(name, handle)
+	local win, frame = self.Window, self[name]
+	drag(win, handle, function(start)
+		if not self.Root.Visible or not frame.Visible then
+			return
+		end
+		local origin = frame.AbsolutePosition - self.Root.AbsolutePosition
+		local size, anchor = frame.AbsoluteSize, frame.AnchorPoint
+		origin += Vector2.new(size.X * anchor.X, size.Y * anchor.Y)
+		return function(point)
+			local viewport = win.Root.AbsoluteSize
+			if viewport.X <= 0 or viewport.Y <= 0 then
+				return
+			end
+			local delta = point - start
+			self:SetPosition(
+				name,
+				UDim2.fromScale((origin.X + delta.X) / viewport.X, (origin.Y + delta.Y) / viewport.Y)
+			)
+		end
+	end, false)
+end
 
-				InnerBlock.Update();
-			end;
+function HUD:_fitKeys()
+	local viewport = self.Window.Root.AbsoluteSize
+	local size = self.Keybinds.Size
+	local maxScale = math.min((viewport.X - 12) / size.X.Offset, (viewport.Y - 12) / size.Y.Offset)
+	self._scales.Keybinds.Scale = math.max(0.1, math.min(self._scale or 1, maxScale))
+	self:_clampPosition("Keybinds")
+end
 
-			function InnerBlock:Input(func)
-				local c,s = Phobia:CreateInput(Frame,func);
+function HUD:_fit()
+	local viewport = self.Window.Root.AbsoluteSize
+	if viewport.X <= 0 or viewport.Y <= 0 then
+		return
+	end
+	local scale = math.clamp(math.min(viewport.X / 1920, viewport.Y / 1010), 0.82, 1.35)
+	self._scale = scale
+	for name, uiScale in self._scales do
+		if name == "Keybinds" then
+			continue
+		end
+		uiScale.Scale =
+			math.max(0.1, math.min(scale, (viewport.X - 16) / math.max(self[name].Size.X.Offset, 1)))
+	end
+	self:_fitKeys()
+	-- Use the free part of Roblox's top bar, or move below it on narrow screens.
+	local top, inset
+	pcall(function()
+		local guiService = game:GetService("GuiService")
+		top = guiService.TopbarInset
+		inset = guiService:GetGuiInset()
+	end)
+	if type(top) ~= "table" then
+		top = { Min = { X = 0 } }
+	end
+	if type(inset) ~= "table" then
+		inset = { Y = 0 }
+	end
+	local width = self.Watermark.Size.X.Offset * self._scales.Watermark.Scale
+	local safeX = if top then top.Min.X else 0
+	local y = 7
+	if inset.Y > 0 and (safeX <= 0 or safeX + width + 16 > viewport.X) then
+		safeX, y = 0, inset.Y + 7
+	end
+	if
+		not self._placed.Watermark and (not self._markPosition or self._markPosition == self.Watermark.Position)
+	then
+		self._markPosition = px(safeX + 8, y)
+		self.Watermark.Position = self._markPosition
+	end
+	self:_clampPosition("Watermark")
+	self:_clampPosition("Stats")
+end
 
-				return s;
-			end;
+function HUD:_clock()
+	local time = os.date("%I:%M %p")
+	if self._time == time then
+		return
+	end
+	self._time = time
+	local parts = self._parts
+	parts[4] = time
+	local plain = table.concat(parts, " » ")
+	local rich = {}
+	for i, value in parts do
+		rich[i] = escapeText(value)
+	end
+	self._title.Text = table.concat(rich, ' <font color="#aaaaae">»</font> ')
+	self.Watermark.Size = px(textWidth(plain, 16) + 18, 29)
+	self:_fit()
+end
 
-			return InnerBlock;
-		end;
+function HUD:_paint()
+	if not self.Root.Visible then
+		return
+	end
+	for ink, widget in self._inks do
+		if widget.Visible and (widget == self.Keybinds or widget == self.Watermark or self.Stats.Visible) then
+			self.Window:_updateInk(ink)
+		end
+	end
+end
 
-		return Watermark_lb;
-	end;
+function HUD:SetVisible(enabled)
+	self.Visible = enabled == true
+	self:_sync()
+end
+function HUD:SetElementVisible(name, enabled)
+	assert(self._scales[name] or name == "Ping" or name == "FPS" or name == "Coords", "Unknown HUD element")
+	self._hidden[name] = not enabled
+	self:_sync()
+end
+function HUD:SetKeybinds(entries)
+	self._keys = entries
+	self:_sync()
+end
+function HUD:_step(dt)
+	if self._dirty then
+		self:_sync()
+	end
+	if self._moving then
+		self:_animateKeys(dt)
+	end
+	if not self.Root.Visible then
+		return
+	end
+	self._seconds += dt
+	self._frames += 1
+	if self._seconds < 0.5 then
+		return
+	end
+	if self.Watermark.Visible then
+		self:_clock()
+	end
+	if self.Stats.Visible then
+		local player = Players.LocalPlayer
+		local root = player and player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+		local ping
+		if self._stats[1].Frame.Visible and player and player.GetNetworkPing then
+			local ok, result = pcall(player.GetNetworkPing, player)
+			if ok then
+				ping = math.round(result * 1000)
+			end
+		end
+		self._stats[1].Value.Text = tostring(ping or "—")
+		self._stats[2].Value.Text = tostring(math.round(self._frames / self._seconds))
+		local p = root and root.Position
+		self._stats[3].Value.Text = if p
+			then string.format("%d %d %d", math.floor(p.X), math.floor(p.Y), math.floor(p.Z))
+			else "—"
+	end
+	self._frames, self._seconds = 0, 0
+end
 
-	Window:SetRender(false);
+local function hudBox(hud, name, position, width, height)
+	local frame = panel(hud.Root, name, 0, 0, width, height)
+	frame.Position = position
+	hud[name] = frame
+	hud._scales[name] = new("UIScale", frame, { Scale = 1 })
+	local handle = button(frame, "Move", 0, 0, 0, 0)
+	handle.Size = full
+	handle.ZIndex = 5
+	hud:_dragWidget(name, handle)
+	return frame
+end
 
-	return Window;
-end;
+function Window:HUD(options)
+	if self._hud then
+		return self._hud
+	end
+	local o = options or {}
+	local hud = setmetatable({
+		Window = self,
+		Visible = o.Visible ~= false,
+		ShowInMenu = o.ShowInMenu ~= false,
+		Module = o.Module,
+		Elements = o.Elements,
+		_hidden = {},
+		_placed = {},
+		_scales = {},
+		_inks = {},
+		_stats = {},
+		_rows = {},
+		_seconds = 0,
+		_frames = 0,
+		_keys = o.Keybinds,
+		_progress = 0,
+	}, HUD)
+	self._hud = hud
+	local root = panel(self.Root, "HUD", 0, 0, 0, 0)
+	root.Size = full
+	root.ZIndex = 2
+	hud.Root = root
 
-function Phobia:CreateNotification()
-	if Phobia.__Notification_Cache then
-		return Phobia.__Notification_Cache;
-	end;
+	local mark = hudBox(hud, "Watermark", px(8, 7), 320, 29)
+	shadow(mark, 320, 29, 13)
+	local rim = panel(mark, "Rim", 0, 0, 320, 29, white, 13)
+	rim.Size = full
+	hudInk(hud, mark, rim, 13)
+	local inset = panel(rim, "Inset", 2, 2, 0, 25, rgb(12, 12, 15), 11)
+	inset.Size = UDim2.new(1, -4, 1, -4)
+	hud._parts = {
+		string.upper(o.Title or "Phobia"),
+		tostring(o.Name or self.Author),
+		"UID: " .. tostring(o.UID or (Players.LocalPlayer and Players.LocalPlayer.UserId) or 0),
+	}
+	local title = label(inset, "", 0, 0, 0, 25, 14, textColor, center)
+	title.Size = full
+	title.RichText = true
+	title.TextScaled = true
+	title.TextWrapped = false
+	new("UITextSizeConstraint", title, { MinTextSize = 10, MaxTextSize = 16 })
+	hud._title = title
 
-	local Notifier = {};
-	local Notification = Instance.new("Frame")
-	local UIListLayout = Instance.new("UIListLayout")
+	local keys = hudBox(hud, "Keybinds", UDim2.fromScale(0.208, 0.465), 176, 58)
+	hud._minWidth = math.max(132, textWidth("Keybinds", 24) + 24)
+	keys.Visible = false
+	local surface = panel(keys, "Surface", 0, 0, 176, 58)
+	surface.AnchorPoint = Vector2.new(0.5, 0.5)
+	surface.Position = UDim2.fromScale(0.5, 0.5)
+	surface.Size = full
+	hud._pop = new("UIScale", surface, { Scale = 0.01 })
+	shadow(surface, 176, 58, 9)
+	local fill = panel(surface, "Fill", 0, 0, 176, 58, white, 9)
+	fill.Size = full
+	hudInk(hud, keys, fill, 9)
+	local header = label(fill, "Keybinds", 0, 0, 176, 30, 21, textColor, center)
+	header.Size = UDim2.new(1, 0, 0, 30)
+	local body = panel(fill, "Body", 2, 30, 172, 26, black, 7)
+	body.ClipsDescendants = true
+	body.Size = UDim2.new(1, -4, 1, -32)
+	panel(body, "Join", 0, 0, 172, 7, black).Size = UDim2.new(1, 0, 0, 7)
+	local list = panel(body, "Rows", 0, 0, 172, 26)
+	list.Size = full
+	list.ClipsDescendants = true
+	hud._list = list
 
-	Notification.Name = Phobia.RandomString();
-	Notification.Parent = Phobia.ScreenGui;
-	Notification.AnchorPoint = Vector2.new(1, 0)
-	Notification.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-	Notification.BackgroundTransparency = 1.000
-	Notification.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	Notification.BorderSizePixel = 0
-	Notification.Position = UDim2.new(1, -25, 0, 25)
-	Notification.Size = UDim2.new(0, 25, 0, 25)
+	local stats = hudBox(hud, "Stats", UDim2.new(0, 4, 1, -28), 220, 54)
+	stats.AnchorPoint = Vector2.new(0, 1)
+	for i, def in { { "Ping", "Пинг" }, { "FPS", "Фпс" }, { "Coords", "Координаты" } } do
+		local lineBox = panel(stats, def[1], 0, 18 * (i - 1), 220, 18)
+		local prefix = def[1] .. ":"
+		local w = textWidth(prefix, 16) + 4
+		local name = label(lineBox, prefix, 0, 0, w, 18, 14, white)
+		local value = label(lineBox, "—", w, 0, 220 - w, 18, 14, rgb(200, 200, 204))
+		name.TextStrokeTransparency = 0.72
+		value.TextStrokeTransparency = 0.6
+		local ink = self:_paint(name, (i - 1) * 0.065, nil, nil, 0.055)
+		hud._inks[ink] = lineBox
+		hud._stats[i] = { Frame = lineBox, Value = value, Option = def[2], Id = def[1] }
+	end
+	hud:_clock()
+	for name, position in self._hudPositions or {} do
+		hud:SetPosition(name, position)
+	end
+	hud:_sync()
+	return hud
+end
 
-	UIListLayout.Parent = Notification
-	UIListLayout.HorizontalAlignment = Enum.HorizontalAlignment.Right
-	UIListLayout.SortOrder = Enum.SortOrder.LayoutOrder
-	UIListLayout.Padding = UDim.new(0, 0)
+-- A config is data only. Applications decide where to store the JSON string.
+function Window:Export()
+	local state = {
+		version = 1,
+		values = {},
+		keys = {},
+		opacity = {},
+		from = self.From:ToHex(),
+		to = self.To:ToHex(),
+		scale = self.Zoom,
+		blur = self.Blur,
+		animations = self.Animations,
+		mode = self.ColorMode,
+		speed = self.ColorSpeed,
+		fadeFrom = self.FadeFrom:ToHex(),
+		fadeTo = self.FadeTo:ToHex(),
+		fixed = self.Fixed:ToHex(),
+		shadows = self.MainShadow.Visible,
+	}
+	local positions = self._hudPositions or {}
+	if self._hud then
+		positions = {}
+		for name in self._hud._placed do
+			positions[name] = self._hud[name].Position
+		end
+	end
+	state.hudPositions = {}
+	for name, position in positions do
+		state.hudPositions[name] = {
+			position.X.Scale,
+			position.X.Offset,
+			position.Y.Scale,
+			position.Y.Offset,
+		}
+	end
+	for id, item in self._values do
+		if id:sub(1, 1) == "@" then
+			continue
+		end
+		local v = item:Get()
+		if item.Key then
+			state.keys[id] = item.Key.Name
+		end
+		if item.Kind == "ColorPicker" then
+			v = v:ToHex()
+			state.opacity[id] = item.Opacity
+		end
+		if item.Kind ~= "Keybind" then
+			state.values[id] = v
+		end
+	end
+	return Http:JSONEncode(state)
+end
+local function hex(s)
+	if type(s) == "string" and s:match("^%x%x%x%x%x%x$") then
+		return Color3.fromHex(s)
+	end
+end
+function Window:Import(str, silent)
+	local ok, state = pcall(function()
+		return Http:JSONDecode(str)
+	end)
+	if
+		not ok
+		or type(state) ~= "table"
+		or state.version ~= 1
+		or type(state.values) ~= "table"
+		or type(state.keys) ~= "table"
+	then
+		return false, "Некорректный профиль"
+	end
+	self:_endBind()
+	if type(state.animations) == "boolean" then
+		self:SetAnimations(state.animations)
+	end
+	if type(state.blur) == "number" then
+		self:SetBlur(state.blur)
+	end
+	if type(state.shadows) == "boolean" then
+		self:SetShadows(state.shadows)
+	end
+	for id, value in state.values do
+		local item = self._values[id]
+		if not item or id:sub(1, 1) == "@" or item.Kind == "Keybind" then
+			continue
+		end
+		if item.Kind == "ColorPicker" then
+			local opacity = if type(state.opacity) == "table" then state.opacity[id] else nil
+			item:SetColor(hex(value), opacity, silent)
+			continue
+		end
+		if item.Kind or type(value) == "boolean" then
+			item:Set(value, silent)
+		end
+	end
+	for id, name in state.keys do
+		local item = self._values[id]
+		if item and item.Key and type(name) == "string" then
+			local valid, k = pcall(function()
+				return Enum.KeyCode[name]
+			end)
+			if valid and k then
+				item:SetKey(k)
+			end
+		end
+	end
+	local a, b = hex(state.from), hex(state.to)
+	self:SetColorSpeed(state.speed or 1)
+	self._start:Set(hex(state.fadeFrom) or a or self.From)
+	self._finish:Set(hex(state.fadeTo) or b or self.To)
+	self._fixed:Set(hex(state.fixed) or a or self.From)
+	self:SetColorMode(if table.find(modes, state.mode) then state.mode else "Theme")
+	if a and b then
+		self:SetTheme(a, b)
+	end
+	if type(state.scale) == "number" and state.scale == state.scale then
+		self:SetScale(state.scale)
+	end
+	if type(state.hudPositions) == "table" then
+		self._hudPositions = {}
+		for _, name in { "Watermark", "Keybinds", "Stats" } do
+			local position = state.hudPositions[name]
+			if type(position) ~= "table" then
+				continue
+			end
+			local valid = true
+			for i = 1, 4 do
+				local value = position[i]
+				if type(value) ~= "number" or value ~= value or math.abs(value) == math.huge then
+					valid = false
+					break
+				end
+			end
+			if valid then
+				local value = UDim2.new(position[1], position[2], position[3], position[4])
+				self._hudPositions[name] = value
+				if self._hud then
+					self._hud:SetPosition(name, value)
+				end
+			end
+		end
+	end
+	return true
+end
+function Window:Settings(name, id)
+	return section(self, name, id or name)
+end
+-- Theme and profile pages use the same card grid and keyboard search as modules.
+local function tile(win, page, name, subtitle, activate)
+	local box = panel(win.Grid, name, 0, 0, 245, 62, black, 9)
+	box.Visible = false
+	local stroke = border(box)
+	local hit = button(box, "Select", 0, 0, 245, 62)
+	hit.Activated:Connect(activate)
 
-	Phobia.__Notification_Cache = Notifier;
+	local title = label(box, name, 12, 6, 216, 25, 17)
+	local desc = label(box, subtitle, 12, 32, 220, 22, 12, gray)
+	local row = {
+		Page = page,
+		Index = lower(name .. " " .. subtitle),
+		Frame = box,
+		Stroke = stroke,
+		Title = title,
+		Desc = desc,
+	}
+	table.insert(win._tiles, row)
+	return row
+end
 
-	function Notifier.new(Config)
-		Config = Phobia:ProcessParams(Config , {
-			Title = "Notification",
-			Content = "Hello World!",
-			Logo = Phobia.GlobalLogo or 'phobia',
-			Duration = 5,
-		});
+function Window:Notify(message, kind)
+	if self._dead then
+		return
+	end
+	local toast = self._toast
+	self._serial = (self._serial or 0) + 1
+	local seq = self._serial
+	self._message.Text = message
+	for name, glyph in self._indicators do
+		glyph.Visible = name == (kind or "Info")
+	end
+	toast.Visible = true
+	toast.Position = UDim2.new(1, if self.Animations then 292 else -16, 1, -12)
+	tween(toast, { Position = UDim2.new(1, -16, 1, -12) }, 0.24, Enum.EasingStyle.Quart)
+	task.delay(2.2, function()
+		if not self._dead and self._serial == seq then
+			local duration = if self.Animations then 0.18 else 0
+			tween(toast, { Position = UDim2.new(1, 292, 1, -12) }, duration)
+			task.delay(duration, function()
+				if not self._dead and self._serial == seq then
+					toast.Visible = false
+				end
+			end)
+		end
+	end)
+end
 
-		if Phobia.__WatermarkCache then
-			Phobia.PlayAnimate(Notification,SlowyTween , {
-				Position = UDim2.new(1, -25, 0, 55)
-			});
-		end;
+function Window:_choosePage(page)
+	self._page = page
+	self:Search("")
+	self:_layout(true)
+	self:_enterGrid()
+end
+function Window:OpenProfiles()
+	self:_choosePage("Configs")
+end
+function Window:OpenThemes()
+	self:_choosePage("Themes")
+end
+function Window:OpenSettings()
+	self._zoom:Set(self.Zoom, true)
+	self._start:Set(self.FadeFrom, true)
+	self._finish:Set(self.FadeTo, true)
+	self.SettingsPanel:Open()
+end
 
-		local ContainerFrame = Instance.new("Frame")
-		local NotifyFrame = Instance.new("Frame")
-		local UICorner = Instance.new("UICorner")
-		local UIStroke = Instance.new("UIStroke")
-		local LogoImage = Instance.new("Frame")
-		local UICorner_2 = Instance.new("UICorner")
-		local NotifyName = Instance.new("TextLabel")
-		local NotifyContent = Instance.new("TextLabel");
-		local shadow = Phobia:CreateShadow(NotifyFrame , true);
+-- 1–21 are transcribed from the 1.16.5 Themes screen. The scroll continues
+-- beyond the screenshot. Entries 22–27 are placeholders.
+local presets = {
+	{ "Фиолетово-голубой", "5433ff", "00ffff" },
+	{ "Конфетный", "fc00ff", "00dbde" },
+	{ "Сиреневый", "c8a2c8", "b93b8f" },
+	{ "Мятно-малиновый", "0abfbc", "fc354c" },
+	{ "Супермен", "0099f7", "f11712" },
+	{ "Рубиновый", "e0115f", "9b111e" },
+	{ "Космос", "c33764", "1d2671" },
+	{ "Аметисто-желтый", "8e43ed", "f0ec8b" },
+	{ "Персиковый", "ffcba4", "f47c64" },
+	{ "Лавандовый", "b57edc", "7f50c0" },
+	{ "Лунада", "5433ff", "a5fecb" },
+	{ "Пурпурно-морской", "8360c3", "2ebf91" },
+	{ "Солнечный закат", "ff4500", "ffa500" },
+	{ "Оранжево-розовый", "ff6347", "ff69b4" },
+	{ "Черника", "29293d", "5a5a7a" },
+	{ "Эвкалиптовый", "44d7a8", "006442" },
+	{ "Мятный шоколад", "98fb98", "006400" },
+	{ "Малиновый смузи", "ffb6c1", "ff1493" },
+	{ "Обморожение", "00ffff", "003333" },
+	{ "Холодная ягода", "d5ccea", "491f7a" },
+	{ "Грозовое море", "4158d0", "151515" },
+	{ "Лаймовый", "51982d", "c2d544" },
+	{ "Рассвет", "eb759b", "fabb85" },
+	{ "Лиловый", "725acb", "ac9aee" },
+	{ "Сумерки", "3638a9", "913bd4" },
+	{ "Небесный", "3575dc", "58b8ff" },
+	{ "Вишнёвый", "951040", "ed4755" },
+}
+local function themeCards(win)
+	win.Themes = {}
+	for i, preset in presets do
+		local name = preset[1]
+		local first, last = Color3.fromHex(preset[2]), Color3.fromHex(preset[3])
+		local codes = "#ff" .. preset[2] .. "\n#ff" .. preset[3]
+		local entry = tile(win, "Themes", name, codes, function()
+			win:SetTheme(first, last)
+			win:SetColorMode("Theme")
+		end)
+		entry.First, entry.Last = first, last
+		entry.Index = entry.Index .. " " .. i
+		local box = entry.Frame
+		box.Size = px(161, 67)
+		box.Select.Size = full
+		box.BackgroundColor3 = white
+		box:FindFirstChildOfClass("UICorner").CornerRadius = UDim.new(0, 14)
+		local fill = ColorSequence.new(first, last)
+		new("UIGradient", box, { Color = fill, Rotation = 90 })
+		entry.Title.Size = px(140, 20)
+		entry.Title.Position = px(12, 4)
+		entry.Title.TextSize = 14
+		entry.Title.TextColor3 = textColor
+		entry.Title.TextScaled = true
+		entry.Title.TextWrapped = false
+		new("UITextSizeConstraint", entry.Title, { MinTextSize = 9, MaxTextSize = 14 })
+		entry.Desc.Position = px(12, 31)
+		entry.Desc.Size = px(110, 31)
+		entry.Desc.TextSize = 12.2
+		entry.Desc.TextColor3 = textColor
+		local badge = panel(box, "Number", 128, 36, 27, 25, textColor, 7)
+		label(badge, tostring(i), 0, 0, 27, 25, 13, black, center)
+		entry.Stroke.Enabled = false
+		local ring = panel(box, "Ring", -3, -3, 167, 73, nil, 17)
+		entry.Stroke = border(ring, white, 2)
+		entry.Stroke.Transparency = 1
+		new("UIGradient", entry.Stroke, { Color = fill, Rotation = 25 })
+		hover(box.Select, box, "BackgroundColor3", white, rgb(236, 236, 236))
+		table.insert(win.Themes, entry)
+	end
+end
 
-		ContainerFrame.Name = Phobia.RandomString();
-		ContainerFrame.Parent = Notification
-		ContainerFrame.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-		ContainerFrame.BackgroundTransparency = 1.000
-		ContainerFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		ContainerFrame.BorderSizePixel = 0
-		ContainerFrame.Size = UDim2.new(0, 0, 0, 100)
-
-		NotifyFrame.Name = Phobia.RandomString();
-		NotifyFrame.Parent = ContainerFrame
-		NotifyFrame.AnchorPoint = Vector2.new(1, 0)
-		NotifyFrame.BackgroundColor3 = Color3.fromRGB(20, 22, 27)
-		NotifyFrame.BackgroundTransparency = 0.075
-		NotifyFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		NotifyFrame.BorderSizePixel = 0
-		NotifyFrame.ClipsDescendants = true
-		NotifyFrame.Position = UDim2.new(0, 750, 0, 0)
-		NotifyFrame.Size = UDim2.new(0, 220, 0, 55)
-		NotifyFrame.ZIndex = 130
-
-		UICorner.CornerRadius = UDim.new(0, 10)
-		UICorner.Parent = NotifyFrame
-
-		UIStroke.Transparency = 0.650
-		UIStroke.Color = Color3.fromRGB(45, 48, 58)
-		UIStroke.Parent = NotifyFrame
-
-		LogoImage.Name = Phobia.RandomString();
-		LogoImage.Parent = NotifyFrame
-		LogoImage.AnchorPoint = Vector2.new(0, 0.5)
-		LogoImage.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-		LogoImage.BackgroundTransparency = 1.000
-		LogoImage.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		LogoImage.BorderSizePixel = 0
-		LogoImage.Position = UDim2.new(0, 10, 0.5, 0)
-		LogoImage.Size = UDim2.new(0, 30, 0, 30)
-		LogoImage.ZIndex = 131
-		Phobia:ApplyIcon(LogoImage , (type(Config.Logo) == 'string' and Config.Logo) or 'phobia' , { Size = 22 , Color = Phobia.AccentColor , Transparency = 0 });
-
-		UICorner_2.CornerRadius = UDim.new(0, 7)
-		UICorner_2.Parent = LogoImage
-
-		NotifyName.Name = Phobia.RandomString();
-		NotifyName.Parent = NotifyFrame
-		NotifyName.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-		NotifyName.BackgroundTransparency = 1.000
-		NotifyName.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		NotifyName.BorderSizePixel = 0
-		NotifyName.Position = UDim2.new(0, 50, 0, 7)
-		NotifyName.Size = UDim2.new(0, 200, 0, 20)
-		NotifyName.ZIndex = 132
-		NotifyName.Font = Enum.Font.GothamMedium
-		NotifyName.Text = Config.Title
-		NotifyName.TextColor3 = Color3.fromRGB(255, 255, 255)
-		NotifyName.TextSize = 17.000
-		NotifyName.TextXAlignment = Enum.TextXAlignment.Left
-
-		NotifyContent.Name = Phobia.RandomString();
-		NotifyContent.Parent = NotifyFrame
-		NotifyContent.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-		NotifyContent.BackgroundTransparency = 1.000
-		NotifyContent.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		NotifyContent.BorderSizePixel = 0
-		NotifyContent.Position = UDim2.new(0, 50, 0, 28)
-		NotifyContent.Size = UDim2.new(0, 200, 0, 15)
-		NotifyContent.ZIndex = 132
-		NotifyContent.Font = Enum.Font.GothamMedium
-		NotifyContent.Text = Config.Content
-		NotifyContent.TextColor3 = Color3.fromRGB(255, 255, 255)
-		NotifyContent.TextSize = 12.000
-		NotifyContent.TextTransparency = 0.650
-		NotifyContent.TextXAlignment = Enum.TextXAlignment.Left
-
-		local Size1 = TextService:GetTextSize(NotifyName.Text,NotifyName.TextSize,NotifyName.Font,Vector2.new(math.huge,math.huge));
-		local Size2 = TextService:GetTextSize(NotifyContent.Text,NotifyContent.TextSize,NotifyContent.Font,Vector2.new(math.huge,math.huge));
-
-		local MainSize = math.max(Size1.X , Size2.X);
-
-		NotifyFrame.Size = UDim2.new(0, MainSize + 65, 0, 55);
-
-		shadow:Render(true)
-		Phobia.PlayAnimate(NotifyFrame , VSlowTween , {
-			Position = UDim2.new(1, 0, 0, 0)
+local function appearance(win)
+	local settings = win:Settings("Интерфейс", "@ui")
+	win.SettingsPanel = settings
+	local a, b, animate, blur = win.From, win.To, win.Animations, win.Blur
+	settings:Section("Цвета")
+	win._mode = settings:Dropdown({
+		Name = "Режим цвета",
+		Options = modes,
+		Default = win.ColorMode,
+		Callback = function(v)
+			win:SetColorMode(v)
+		end,
+	})
+	local function palette(name, property, mode)
+		local ctrl = settings:ColorPicker({
+			Name = name,
+			Default = win[property],
+			Callback = function(v)
+				win[property] = v
+				win:_refreshInk()
+			end,
 		})
-
-		ContainerFrame.Size = UDim2.new(0, 0, 0, 65)
-
-		task.delay(Config.Duration or 5 , LPH_NO_VIRTUALIZE(function()
-
-			if Phobia.__WatermarkCache then
-				Phobia.PlayAnimate(Notification,SlowyTween , {
-					Position = UDim2.new(1, -25, 0, 55)
-				});
-			end;
-
-			shadow:Render(false)
-
-			Phobia.PlayAnimate(NotifyFrame , SlowyTween , {
-				BackgroundTransparency = 1
-			})
-
-			Phobia.PlayAnimate(UIStroke , SlowyTween , {
-				Transparency = 1
-			})
-
-			Phobia.PlayAnimate(LogoImage , SlowyTween , {
-				ImageTransparency = 1
-			})
-
-			Phobia.PlayAnimate(NotifyName , SlowyTween , {
-				TextTransparency = 1
-			})
-
-			Phobia.PlayAnimate(NotifyContent , SlowyTween , {
-				TextTransparency = 1
-			})
-
-			task.wait(0.125);
-
-			Phobia.PlayAnimate(ContainerFrame , SlowyTween , {
-				Size = UDim2.new(0, 0, 0, 0)
-			})
-
-			task.wait(0.125);
-
-			ContainerFrame:Destroy();
-		end))
-	end;
-
-	return Notifier;
-end;
-
-function Phobia:CreateLogger()
-	if Phobia.__LogSystem then
-		return 	Phobia.__LogSystem;
-	end;
-
-	local Logging = {};
-	local Log = Instance.new("Frame")
-	local UIListLayout = Instance.new("UIListLayout")
-
-	Log.Name = Phobia.RandomString();
-	Log.Parent = Phobia.ScreenGui
-	Log.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-	Log.BackgroundTransparency = 1.000
-	Log.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	Log.BorderSizePixel = 0
-	Log.Position = UDim2.new(0, 25, 0, 5 + math.abs(Phobia.ScreenGui.AbsolutePosition.Y))
-	Log.Size = UDim2.new(0, 25, 0, 25)
-
-	UIListLayout.Parent = Log
-	UIListLayout.SortOrder = Enum.SortOrder.LayoutOrder
-	UIListLayout.Padding = UDim.new(0, 12)
-
-	Phobia.__LogSystem = Logging;
-
-	function Logging.new(IconStr: string , Message: string , Duration: number)
-		Duration = Duration or 3;
-		Message = Message or "Log";
-		IconStr = IconStr or "crosshairs";
-
-		local LogFrame = Instance.new("Frame")
-		local UICorner = Instance.new("UICorner")
-		local UIStroke = Instance.new("UIStroke")
-		local LogContent = Instance.new("TextLabel")
-		local Line = Instance.new("Frame")
-		local UICorner_2 = Instance.new("UICorner")
-		local Icon = Instance.new("TextLabel")
-		local Shadow = Phobia:CreateShadow(LogFrame , true);
-
-		LogFrame.Name = Phobia.RandomString();
-		LogFrame.Parent = Log
-		LogFrame.AnchorPoint = Vector2.new(0.5, 0)
-		LogFrame.BackgroundColor3 = Color3.fromRGB(20, 22, 27)
-		LogFrame.BackgroundTransparency =  1--0.075
-		LogFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		LogFrame.BorderSizePixel = 0
-		LogFrame.ClipsDescendants = true
-		LogFrame.Position = UDim2.new(0,0,0,0)
-		LogFrame.Size = UDim2.new(0, 0, 0, 20)
-		LogFrame.ZIndex = 130
-
-		UICorner.CornerRadius = UDim.new(0, 4)
-		UICorner.Parent = LogFrame
-
-		UIStroke.Transparency = 1--0.650
-		UIStroke.Color = Color3.fromRGB(45, 48, 58)
-		UIStroke.Parent = LogFrame
-
-		LogContent.Name = Phobia.RandomString();
-		LogContent.Parent = LogFrame
-		LogContent.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-		LogContent.BackgroundTransparency = 1.000
-		LogContent.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		LogContent.BorderSizePixel = 0
-		LogContent.Position = UDim2.new(0, 25, 0, 2)
-		LogContent.Size = UDim2.new(0, 200, 0, 15)
-		LogContent.ZIndex = 132
-		LogContent.Font = Enum.Font.GothamMedium
-		LogContent.Text = Message
-		LogContent.TextColor3 = Color3.fromRGB(255, 255, 255)
-		LogContent.TextSize = 12.000
-		LogContent.TextTransparency = 1--0.250
-		LogContent.TextXAlignment = Enum.TextXAlignment.Left
-
-		Line.Name = Phobia.RandomString();
-		Line.Parent = LogFrame
-		Line.AnchorPoint = Vector2.new(0, 0.5)
-		Line.BackgroundColor3 = Phobia.AccentColor
-		Line.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		Line.BackgroundTransparency = 1 --0
-		Line.BorderSizePixel = 0
-		Line.Position = UDim2.new(0, -2, 0.5, 0)
-		Line.Size = UDim2.new(0, 5, 1, 0)
-		Line.ZIndex = 131
-
-		UICorner_2.CornerRadius = UDim.new(0, 4)
-		UICorner_2.Parent = Line
-
-		Icon.Name = Phobia.RandomString();
-		Icon.Parent = LogFrame
-		Icon.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-		Icon.BackgroundTransparency = 1.000
-		Icon.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		Icon.BorderSizePixel = 0
-		Icon.Position = UDim2.new(0, 7, 0, 3)
-		Icon.Size = UDim2.new(0, 15, 0, 15)
-		Icon.ZIndex = 133
-		Icon.Text = ""
-		Icon.TextColor3 = Color3.fromRGB(223, 223, 223)
-		Icon.TextTransparency = 1--0.250
-		Icon.TextWrapped = true
-		Phobia:ApplyIcon(Icon , IconStr , { Size = 13 });
-
-		local size = TextService:GetTextSize(LogContent.Text,LogContent.TextSize,LogContent.Font,Vector2.new(math.huge,math.huge));
-
-		Phobia.PlayAnimate(LogFrame , SlowyTween , {
-			Size = UDim2.new(0, size.X + 35, 0, 20),
-			BackgroundTransparency =  0.075
-		});
-
-		task.delay(0.15,LPH_NO_VIRTUALIZE(function()
-			Shadow:Render(true);
-
-			Phobia.PlayAnimate(UIStroke , SlowyTween , {
-				Transparency = 0.650
-			});
-
-			Phobia.PlayAnimate(LogContent , SlowyTween , {
-				TextTransparency = 0.25
-			});
-
-			Phobia.PlayAnimate(Line , SlowyTween , {
-				BackgroundTransparency = 0
-			});
-
-			Phobia.PlayAnimate(Icon , SlowyTween , {
-				TextTransparency = 0.25
-			});
-
-			task.wait(Duration + 0.1);
-
-			Shadow:Render(false);
-
-			Phobia.PlayAnimate(LogFrame , SlowyTween , {
-				BackgroundTransparency =  1
-			});
-
-			Phobia.PlayAnimate(UIStroke , SlowyTween , {
-				Transparency = 1
-			});
-
-			Phobia.PlayAnimate(LogContent , SlowyTween , {
-				TextTransparency = 1
-			});
-
-			Phobia.PlayAnimate(Line , SlowyTween , {
-				BackgroundTransparency = 1
-			});
-
-			Phobia.PlayAnimate(Icon , SlowyTween , {
-				TextTransparency = 1
-			});
-
-			task.wait(0.25);
-
-			LogFrame:Destroy();
-		end))
-	end;
-
-	return Logging
-end;
-
-function Phobia:CreateIndicator()
-	local IndicatorFrame = Instance.new("Frame")
-	local UIListLayout = Instance.new("UIListLayout")
-
-	IndicatorFrame.Name = Phobia.RandomString();
-	IndicatorFrame.Parent = Phobia.ScreenGui;
-	IndicatorFrame.AnchorPoint = Vector2.new(0, 0.5)
-	IndicatorFrame.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-	IndicatorFrame.BackgroundTransparency = 1.000
-	IndicatorFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
-	IndicatorFrame.BorderSizePixel = 0
-	IndicatorFrame.Position = UDim2.new(0, 15, 0.5, 0)
-	IndicatorFrame.Size = UDim2.new(0, 100, 0, 100)
-	IndicatorFrame.ZIndex = 15
-
-	UIListLayout.Parent = IndicatorFrame
-	UIListLayout.SortOrder = Enum.SortOrder.LayoutOrder
-	UIListLayout.Padding = UDim.new(0, 10)
-
-	local Indicators = {};
-
-	Indicators.Color = {
-		Red = Color3.fromRGB(255, 102, 105),
-		Green = Color3.fromRGB(135, 255, 143),
-		White = Color3.fromRGB(186, 186, 186),
-	};
-
-	Indicators.Root = IndicatorFrame;
-
-	function Indicators.new(Config)
-		Config = Phobia:ProcessParams(Config , {
-			Name = "Indicator",
-			Icon = 'crosshairs',
-			Color = 'Red',
-		});
-
-		local Indicator = {
-			CurrentColor = Config.Color,	
-			Visible = false,
-		};
-
-		local IndicatorItem = Instance.new("Frame")
-		local UICorner = Instance.new("UICorner")
-		local Line = Instance.new("Frame")
-		local UICorner_2 = Instance.new("UICorner")
-		local UIGradient = Instance.new("UIGradient")
-		local Icon = Instance.new("TextLabel")
-		local Content = Instance.new("TextLabel")
-		local Shadow = Phobia:CreateShadow(IndicatorItem);
-
-		IndicatorItem.Name = Phobia.RandomString();
-		IndicatorItem.BackgroundColor3 = Phobia.MainColor
-		IndicatorItem.BackgroundTransparency = 1
-		IndicatorItem.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		IndicatorItem.BorderSizePixel = 0
-		IndicatorItem.ClipsDescendants = true
-		IndicatorItem.Size = UDim2.new(0, 85, 0, 40)
-		IndicatorItem.ZIndex = 16
-		IndicatorItem.Visible = false;
-
-		IndicatorItem:GetPropertyChangedSignal('BackgroundTransparency'):Connect(LPH_NO_VIRTUALIZE(function()
-			if IndicatorItem.BackgroundTransparency > 0.9 then
-				IndicatorItem.Parent = nil;
-				IndicatorItem.Visible = false;
-			else
-				IndicatorItem.Parent = IndicatorFrame;
-				IndicatorItem.Visible = true;
-			end;
-		end))
-
-		UICorner.CornerRadius = UDim.new(0, 25)
-		UICorner.Parent = IndicatorItem
-
-		Line.Name = Phobia.RandomString();
-		Line.Parent = IndicatorItem
-		Line.AnchorPoint = Vector2.new(0, 0.5)
-		Line.BackgroundColor3 = Color3.fromRGB(186, 186, 186)
-		Line.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		Line.BorderSizePixel = 0
-		Line.Position = UDim2.new(0, 2, 0.5, 0)
-		Line.BackgroundTransparency = 1;
-		Line.Size = UDim2.new(0, 3, 0.649999976, 0)
-		Line.ZIndex = 17
-
-		UICorner_2.CornerRadius = UDim.new(0, 25)
-		UICorner_2.Parent = Line
-
-		UIGradient.Rotation = 90
-		UIGradient.Transparency = NumberSequence.new{NumberSequenceKeypoint.new(0.00, 1.00), NumberSequenceKeypoint.new(0.50, 0.00), NumberSequenceKeypoint.new(1.00, 1.00)}
-		UIGradient.Parent = Line
-
-		Icon.Name = Phobia.RandomString();
-		Icon.Parent = IndicatorItem
-		Icon.AnchorPoint = Vector2.new(0, 0.5)
-		Icon.BackgroundColor3 = Color3.fromRGB(186, 186, 186)
-		Icon.BackgroundTransparency = 1.000
-		Icon.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		Icon.BorderSizePixel = 0
-		Icon.Position = UDim2.new(0, 10, 0.5, 0)
-		Icon.Size = UDim2.new(0, 25, 0, 25)
-		Icon.ZIndex = 17
-		Icon.Text = "";
-		Icon.TextColor3 = Color3.fromRGB(186, 186, 186)
-		Icon.TextTransparency = 1
-		Icon.TextWrapped = true
-		Phobia:ApplyIcon(Icon , Config.Icon , { Size = 20 });
-
-		Content.Name = Phobia.RandomString();
-		Content.Parent = IndicatorItem
-		Content.AnchorPoint = Vector2.new(0, 0.5)
-		Content.BackgroundColor3 = Color3.fromRGB(186, 186, 186)
-		Content.BackgroundTransparency = 1.000
-		Content.BorderColor3 = Color3.fromRGB(0, 0, 0)
-		Content.BorderSizePixel = 0
-		Content.Position = UDim2.new(0, 40, 0.5, 0)
-		Content.Size = UDim2.new(1, -40, 0, 25)
-		Content.ZIndex = 17
-		Content.Font = Enum.Font.GothamMedium
-		Content.Text = Config.Name
-		Content.TextColor3 = Color3.fromRGB(186, 186, 186)
-		Content.TextSize = 20.000
-		Content.TextTransparency = 1
-		Content.TextXAlignment = Enum.TextXAlignment.Left
-
-		Indicator.Update = LPH_NO_VIRTUALIZE(function()
-			local text = TextService:GetTextSize(Content.Text,Content.TextSize , Content.Font , Vector2.new(math.huge,math.huge));
-
-			Phobia.PlayAnimate(IndicatorItem , SlowyTween , {
-				Size = UDim2.new(0, text.X + 60, 0, 40);
-			})
-		end);
-
-		Indicator.SetRender = LPH_NO_VIRTUALIZE(function(self , value)
-			Indicator.Visible = value;
-
-			if value then
-				Phobia.PlayAnimate(IndicatorItem , SlowyTween , {
-					BackgroundTransparency = 0.200
-				});
-
-				Phobia.PlayAnimate(Line , SlowyTween , {
-					BackgroundTransparency = 0,
-					BackgroundColor3 = Indicators.Color[Indicator.CurrentColor]
-				});
-
-				Phobia.PlayAnimate(Icon , VSlowTween , {
-					TextTransparency = 0.250,
-					TextColor3 = Indicators.Color[Indicator.CurrentColor]
-				});
-
-				Phobia.PlayAnimate(Content , VSlowTween , {
-					TextTransparency = 0.2,
-					TextColor3 = Indicators.Color[Indicator.CurrentColor]
-				});
-
-				Shadow:Render(true);
-			else
-				Phobia.PlayAnimate(IndicatorItem , SlowyTween , {
-					BackgroundTransparency = 1
-				});
-
-				Phobia.PlayAnimate(Line , SlowyTween , {
-					BackgroundTransparency = 1,
-					BackgroundColor3 = Indicators.Color[Indicator.CurrentColor]
-				});
-
-				Phobia.PlayAnimate(Icon , VSlowTween , {
-					TextTransparency = 1,
-					TextColor3 = Indicators.Color[Indicator.CurrentColor]
-				});
-
-				Phobia.PlayAnimate(Content , VSlowTween , {
-					TextTransparency = 1,
-					TextColor3 = Indicators.Color[Indicator.CurrentColor]
-				});
-
-				Shadow:Render(false);
-			end;
-
-			Indicator.Update();
-		end);
-
-		Indicator.Update();
-		Indicator:SetRender(false);
-
-		function Indicator:SetColor(new_color)
-			Indicator.CurrentColor = new_color;
-
-			if Indicator.Visible then
-				Indicator:SetRender(true);
-			end;
-		end;
-
-		function Indicator:SetText(name)
-			Config.Name = name;
-
-			Content.Text = Config.Name;
-
-			Indicator.Update();
-		end;
-
-		return Indicator;
-	end;
-
-	return Indicators;
-end;
-
-function Phobia:Unload()
-	if not Phobia.UnloadEnabled then
-		return;	
-	end;
-
-	Phobia.ScreenGui:Destroy();
-
-	for i,v in next , Phobia.GlobalSignals do
-		pcall(v.Disconnect,v)
-	end;
-end;
-
-pcall(function()
-	getgenv().Phobia = Phobia;
-end);
-
-return Phobia;
+		return ctrl:ShowWhen(win._mode, mode)
+	end
+	win._start = palette("Первый цвет", "FadeFrom", "Fade")
+	win._finish = palette("Второй цвет", "FadeTo", "Fade")
+	win._fixed = palette("Цвет", "Fixed", "Static")
+	win._speed = settings
+		:Slider({
+			Name = "Скорость переливания",
+			Min = 0.1,
+			Max = 3,
+			Step = 0.1,
+			Default = win.ColorSpeed,
+			Callback = function(v)
+				win:SetColorSpeed(v)
+			end,
+		})
+		:ShowWhen(win._mode, function(v)
+			return v ~= "Static"
+		end)
+	settings:Section("Интерфейс")
+
+	win._motionOption = settings:Switch({
+		Name = "Анимации",
+		Default = win.Animations,
+		Callback = function(v)
+			win:SetAnimations(v)
+		end,
+	})
+	win._shadowOption = settings:Switch({
+		Name = "Тени",
+		Default = true,
+		Callback = function(v)
+			win:SetShadows(v)
+		end,
+	})
+	win._blurOption = settings:Slider({
+		Name = "Размытие фона",
+		Min = 0,
+		Max = 32,
+		Step = 1,
+		Default = blur,
+		Callback = function(value)
+			win:SetBlur(value)
+		end,
+	})
+	win._zoom = settings:Slider({
+		Name = "Масштаб",
+		Min = 0.6,
+		Max = 1.6,
+		Step = 0.05,
+		Default = win.Zoom,
+		Callback = function(v)
+			win:SetScale(v)
+		end,
+	})
+	settings:Button({
+		Name = "Сбросить оформление",
+		Icon = "Visual",
+		Callback = function()
+			win.Offset = Vector2.zero
+			for _, page in win._panels do
+				page.Position = nil
+			end
+			win:SetTheme(a, b)
+			win._start:Set(a)
+			win._finish:Set(b)
+			win._fixed:Set(a)
+			win:SetColorMode("Theme")
+			win:SetColorSpeed(1)
+			win:SetShadows(true)
+			win:SetAnimations(animate)
+			win:SetBlur(blur)
+			win:SetScale(1)
+		end,
+	})
+	settings:Button({
+		Name = "Скрыть меню",
+		Icon = "Exit",
+		Callback = function()
+			win:SetVisible(false)
+		end,
+	})
+	themeCards(win)
+	win:SetTheme(a, b)
+end
+
+local function profiles(win)
+	local configs = win:Settings("Configs", "@profiles")
+	win.Profiles = configs
+	local saved = {}
+	configs:Section("Профиль")
+	local name = configs:Input({ Name = "Название", Default = "NewConfig1" })
+	local function loadProfile(id)
+		if not saved[id] then
+			win:Notify("Профиль не найден", "Error")
+			return
+		end
+		name:Set(id, true)
+		if win:Import(saved[id].data) then
+			win:Notify("Загружен профиль " .. id, "Success")
+		end
+	end
+	local function removeProfile(id)
+		local item = saved[id]
+		if not item then
+			win:Notify("Профиль не найден", "Error")
+			return
+		end
+		table.remove(win._tiles, table.find(win._tiles, item.view))
+		item.view.Frame:Destroy()
+		saved[id] = nil
+		win:_layout(false)
+		win:Notify("Удалён профиль " .. id, "Info")
+	end
+	local function tool(parent, key, x, width, iconName, caption)
+		local b = round(button(parent, key, x, 7, width, 29), 10)
+		local ink = nil
+		if caption then
+			b.BackgroundColor3 = white
+			b.BackgroundTransparency = 0
+			ink = win:_paint(b, 0, 10)
+			ink.Glow = glow(b, win.From, 10)
+			label(b, caption, 30, 0, width - 32, 29, 15, white)
+		end
+		icon(b, iconName, if caption then 9 else 6, 6, 17, textColor)
+		return b, ink
+	end
+	local function saveProfile(id)
+		id = id:match("^%s*(.-)%s*$")
+		if id == "" or utf8.len(id) > 32 then
+			win:Notify("Введите от 1 до 32 символов", "Error")
+			return
+		end
+		name:Set(id, true)
+		if not saved[id] then
+			local item = tile(win, "Configs", id, "", function()
+				name:Set(id, true)
+				configs:Open()
+			end)
+			local box = item.Frame
+			box.Size = px(520, 54)
+			box.Select.Size = px(360, 54)
+			item.Title.Size = px(345, 24)
+			item.Title.Position = px(10, 4)
+			item.Title.TextSize = 16
+			item.Desc.Text = "Created:"
+			item.Desc.TextColor3 = muted
+			item.Desc.TextSize = 14
+			item.Desc.Size = px(64, 20)
+			item.Desc.Position = px(10, 29)
+			local stamp = os.date("%d.%m %H:%M")
+			local author = win.Author
+			item.Index = lower(id .. " " .. stamp .. " " .. author)
+			label(box, "Author:", 151, 29, 58, 20, 12.4, muted)
+			local date = label(box, stamp, 74, 29, 78, 20, 12.4, white)
+			local by = label(box, author, 210, 29, 150, 20, 12.4, white)
+			local apply, ink = tool(box, "Load", 423, 89, "Load", "Load")
+			apply.Position = px(423, 12)
+			item.Inks = { ink, win:_paint(date, 0, nil, nil, 0.35), win:_paint(by, 0, nil, nil, 0.35) }
+			local del = tool(box, "Delete", 363, 30, "Trash")
+			local save = tool(box, "Save", 393, 30, "Save")
+			del.Position = px(363, 12)
+			save.Position = px(393, 12)
+			apply.Activated:Connect(function()
+				loadProfile(id)
+			end)
+			del.Activated:Connect(function()
+				removeProfile(id)
+			end)
+			save.Activated:Connect(function()
+				saveProfile(id)
+			end)
+			saved[id] = { view = item }
+		end
+		saved[id].data = win:Export()
+		win:_layout(false)
+		win:Notify("Сохранён профиль " .. id, "Success")
+	end
+	local create, ink = tool(win.Main, "Create", 576, 103, "Plus", "Create")
+	create.Position = px(576, 21)
+	win.Create, win._createInk = create, ink
+	create.Visible = false
+	create.Activated:Connect(function()
+		local i = 1
+		while saved["NewConfig" .. i] do
+			i += 1
+		end
+		win:Search("")
+		saveProfile("NewConfig" .. i)
+		win.Grid.CanvasPosition =
+			Vector2.new(0, math.max(0, win.Grid.AbsoluteCanvasSize.Y - win.Grid.AbsoluteWindowSize.Y))
+	end)
+	configs:Button({
+		Name = "Сохранить",
+		Icon = "Save",
+		Callback = function()
+			saveProfile(name:Get())
+		end,
+	})
+
+	configs:Button({
+		Name = "Загрузить",
+		Icon = "Load",
+		Callback = function()
+			loadProfile(name:Get())
+		end,
+	})
+	configs:Button({
+		Name = "Удалить",
+		Icon = "Trash",
+		Callback = function()
+			removeProfile(name:Get())
+		end,
+	})
+	configs:Section("Перенос настроек")
+	local json =
+		configs:Input({ Name = "JSON", Placeholder = "Скопируйте или вставьте JSON" })
+	configs:Button({
+		Name = "Экспорт",
+		Icon = "Save",
+		Callback = function()
+			json:Set(win:Export())
+			json.Box:CaptureFocus()
+			json.Box.CursorPosition = utf8.len(json:Get()) + 1
+			json.Box.SelectionStart = 1
+			win:Notify("JSON выделен для копирования", "Info")
+		end,
+	})
+	configs:Button({
+		Name = "Импорт",
+		Icon = "Load",
+		Callback = function()
+			local ok = win:Import(json:Get())
+			win:Notify(
+				if ok then "Профиль загружен" else "Ошибка JSON",
+				if ok then "Success" else "Error"
+			)
+		end,
+	})
+end
+
+function Window:_tools(folder, gear)
+	local toast = panel(self.Root, "Notification", 0, 0, 282, 48, black, 9)
+	toast.AnchorPoint = Vector2.new(1, 1)
+	toast.ZIndex = 10
+	toast.Visible = false
+	border(toast)
+	local caption = label(toast, "", 45, 0, 226, 48, 13)
+	caption.Name = "Caption"
+	self._message = caption
+	caption.TextWrapped = true
+	self._toast = toast
+	self._indicators = {}
+	for _, kind in { "Success", "Error", "Info" } do
+		self._indicators[kind] = icon(toast, kind, 11, 12, 24)
+	end
+	appearance(self)
+	profiles(self)
+	folder.Activated:Connect(function()
+		self.Profiles:Open()
+	end)
+	gear.Activated:Connect(function()
+		self:OpenSettings()
+	end)
+end
+
+-- Original RGBA sprite sheet, 512 x 384, zstd + base64. Only decoded as pixels.
+sheetEncoded =
+	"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"
+
+alphaEncoded = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////8AAAAAAAAAAAAAAAD//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////wAAAAAAAAAAAAAAAP//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AAAAAAAAAAAAAAAA//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////8AAAAAAAAAAAAAAAD//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////wAAAAAAAAAAAAAAAP//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AAAAAAAAAAAAAAAA//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////8AAAAAAAAAAAAAAAD//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////wAAAAAAAAAAAAAAAP//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AAAAAAAAAAAAAAAA//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////8AAAAAAAAAAAAAAAD//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////wAAAAAAAAAAAAAAAP//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AAAAAAAAAAAAAAAA//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////8AAAAAAAAAAAAAAAD//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////wAAAAAAAAAAAAAAAP//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AAAAAAAAAAAAAAAA//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////8AAAAAAAAAAAAAAAD//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////wAAAAAAAAAAAAAAAP//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AAAAAAAAAAAAAAAA//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////8AAAAAAAAAAAAAAAD//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////wAAAAAAAAAAAAAAAP//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AAAAAAAAAAAAAAAA//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////8AAAAAAAAAAAAAAAD//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////wAAAAAAAAAAAAAAAP//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AAAAAAAAAAAAAAAA//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////8AAAAAAAAAAAAAAAD//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////wAAAAAAAAAAAAAAAP//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AAAAAAAAAAAAAAAA//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////8AAAAAAAAAAAAAAAD//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////wAAAAAAAAAAAAAAAP//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AAAAAAAAAAAAAAAA//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////8AAAAAAAAAAAAAAAD//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////wAAAAAAAAAAAAAAAP//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AAAAAAAAAAAAAAAA//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////8AAAAAAAAAAAAAAAD//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////wAAAAAAAAAAAAAAAP//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AAAAAAAAAAAAAAAA//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////8AAAAAAAAAAAAAAAD//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////wAAAAAAAAAAAAAAAP//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AAAAAAAAAAAAAAAA//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////8AAAAAAAAAAAAAAAD//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////wAAAAAAAAAAAAAAAP//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AAAAAAAAAAAAAAAA//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////8AAAAAAAAAAAAAAAD//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////wAAAAAAAAAAAAAAAP//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AAAAAAAAAAAAAAAA//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////8AAAAAAAAAAAAAAAD//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////wAAAAAAAAAAAAAAAP//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AAAAAAAAAAAAAAAA//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////8AAAAAAAAAAAAAAAD//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////wAAAAAAAAAAAAAAAP//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AAAAAAAAAAAAAAAA//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////8AAAAAAAAAAAAAAAD//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////wAAAAAAAAAAAAAAAP//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AAAAAAAAAAAAAAAA//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////8AAAAAAAAAAAAAAAD//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////wAAAAAAAAAAAAAAAP//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AAAAAAAAAAAAAAAA//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////8AAAAAAAAAAAAAAAD//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////wAAAAAAAAAAAAAAAP//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AAAAAAAAAAAAAAAA//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////8AAAAAAAAAAAAAAAD//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////wAAAAAAAAAAAAAAAP//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AAAAAAAAAAAAAAAA//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////8AAAAAAAAAAAAAAAD//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////wAAAAAAAAAAAAAAAP//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AAAAAAAAAAAAAAAA//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////8AAAAAAAAAAAAAAAD//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////wAAAAAAAAAAAAAAAP//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AAAAAAAAAAAAAAAA//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////8AAAAAAAAAAAAAAAD//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACeSzdi2XgQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABF+22M2SJgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABo+v//////xxcAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABfI///////6ZwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAcf//////////2RoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAX1P//////////eQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHL/////////////2RoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAF9T/////////////eQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABs////////////////1xgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABjX////////////////awAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQ8cqHE4u7++e7ewptzNwQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMvz/////////////////1xgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAY1//////////////////7MgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACFSs8v//////////////////8a1QBgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQEBAQEBAQEBAQEBAQEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACo////////////////////1xgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGNf///////////////////+nAAAAAAAAAAAAAAAAAAAAAAAAAAAAFobr///////////////////////////sgxQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgMAAAAAAAAAAAAAAAAAAAAAAAAAAAADAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOn/////////////////////1xgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABjX/////////////////////+cAAAAAAAAAAAAAAAAAAAAAAAAAB3Xw////////////////////////////////9IYLAAAAAAAAAAAAAAAAAAAAAAAAAAAAABJJfIiIiIiIiIiIiIiIiIiIiIiIiIiIfBQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAAAsSERIOEBIRERERERERERERERERAgAAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAA+f//////////////////////1xgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAY1///////////////////////+AAAAAAAAAAAAAAAAAAAAAAAAE7c/////////////////////////////////////+FPAAAAAAAAAAAAAAAAAAAAAAAAAAFr9f//////////////////////////////yAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABACOo5O7t7unr7u3u7u7u7u7u7u7u7e3WplEAAAMAAAAAAAAAAAAAAAAAAAAAAAAAAADc////////////////////////1xgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGNf////////////////////////aAAAAAAAAAAAAAAAAAAAAAAuc//////////////////////////////////////////+WCAAAAAAAAAAAAAAAAAAAAAAAkP//////////////////////////////////qAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgEj5f///////////////////////////////8c2AAMAAAAAAAAAAAAAAAAAAAAAAAAAAIz/////////////////////////1xgAAAAAAAAAAAAAAAAAAAAAAAAAABjX/////////////////////////4wAAAAAAAAAAAAAAAAAAAAdz//////////////////////////////////////////////OGgAAAAAAAAAAAAAAAAAAAED+////////////////////////////////////gQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADAKv/+P7+/v7+/v7+/v7+/v7+/v7+/v7+/fz8//hYAAMAAAAAAAAAAAAAAAAAAAAAAAAAF+n/////////////////////////1xgAAAAAAAAAAAAAAAAAAAAAAAAY1//////////////////////////pFwAAAAAAAAAAAAAAAAAAJeX////////////////////////////////////////////////fJwAAAAAAAAAAAAAAAAAAqv//////////////////////////////////////WQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAL6f7+///////////////////////////////7//w4AAMAAAAAAAAAAAAAAAAAAAAAAAAAOfL/////////////////////////1xgAAAAAAAAAAAAAAAAAAAAAGNf/////////////////////////8zoAAAAAAAAAAAAAAAAAAB/h//////////////////////+sGBis///////////////////////pJgAAAAAAAAAAAAAAAADd///////////////////////////////////////3OAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABABLu//7////////////////////////////////8/9cGAQEAAAAAAAAAAAAAAAAAAAAAAAAAOvL/////////////////////////2RoAAAAAAAAAAAAAAAAAABfU//////////////////////////RAAAAAAAAAAAAAAAAAAAAZ2////////////////////////xoAABr////////////////////////fGgAAAAAAAAAAAAAAAP/////////////////////////////////////////pLRgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgNAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAEe7//v/////////////////////////////////7/2AABAAAAAAAAAAAAAAAAAAAAAAAAAAAOvL/////////////////////////2RoAAAAAAAAAAAAAAAAX1P/////////////////////////0QAAAAAAAAAAAAAAAAAAACc//////////////////////////AAAAAP/////////////////////////NBwAAAAAAAAAAAAAA//////////////////////////////////////////////////////////////////////////////7ZlxMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAR7v/+//////////////////////////////////z+wAACAAAAAAAAAAAAAAAAAAAAAAAAAAAAOvL/////////////////////////2RoAAAAAAAAAAAAAF9T/////////////////////////9EAAAAAAAAAAAAAAAAAAAACd//////////////////////////8AAAAA//////////////////////////+VAAAAAAAAAAAAAAD/////////////////////////////////////////////////////////////////////////////////5zwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABABHu//7///////////////7+/v7+/////////////v/rDwABAAAAAAAAAAAAAAAAAAAAAAAAAAAAOvL/////////////////////////2RoAAAAAAAAAABfU//////////////////////////RAAAAAAAAAAAAAAAAAAAAATv///////////////////////////wAAAAD///////////////////////////9NAAAAAAAAAAAAAP//////////////////////////////////////////////////////////////////////////////////5A8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAgICAgICAgICAgICAgICAgICAgICAgEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAEe7//v////////////z////////8///////////+//0mAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOvL/////////////////////////2RoAAAAAAAAX1P/////////////////////////0QAAAAAAAAAAAAAAAAAAAAA3l////////////////////////////AAAAAP///////////////////////////+AKAAAAAAAAAAAA////////////////////////////////////////////////////////////////////////////////////igAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgEBAQEBAQEBAQEBAQEBAQEBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAR7v/+///////////9///t7u7t/f/+//////////7//icAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOvL/////////////////////////2RoAAAAAF9T/////////////////////////9EAAAAAAAAAAAAAAAAAAAAAAhP//////////////////95+e9/////8AAAAA//////edn/f//////////////////4QAAAAAAAAAAAD////////////////////////////////////////////////////////////////////////////////////HAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAQEBAQEBAQEBAQEBAQICAgICAgICAgICAgICAgICAgIDAwMDAwMDAwICAgICAgICAgICAgICAgICAgIBAQEBAQEBAQEBAQEBAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABABHu//7//////////f+sMhMSEhIqmf/9/////////v/+JwACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOvL/////////////////////////2RoAABfU//////////////////////////RAAAAAAAAAAAAAAAAAAAAAABf1/////////////////+Q0AABW/////wAAAAD/////VQAANeT/////////////////8xMAAAAAAAAAAP////////////////////////////////////////////////////////////////////////////////////YAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAQEBAQEBAQEBAQICAgICAgICAgICAgICAgMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAgICAgICAgICAgICAgICAQEBAQEBAQEBAQEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAEe7//v////////z/rgAAAAAAAAAAkv/8///////+//4nAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOvL/////////////////////////2RoX1P/////////////////////////0QAAAAAAAAAAAAAAAAAAAAAAAgv/////////////////RGQAAAAr/////AAAAAP////8IAAAAGtL/////////////////ggAAAAAAAAAA/////////////////////////////////////////////////////////////////////////////////////wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQEBAQEBAQEBAgICAgICAgICAgICAgMDAwMDAwMDAwMDAwMDBAQEBAQEBAQDAwMDAwMDAwMDAwMDAwICAgICAgICAgICAgIBAQEBAQEBAQEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAR7v/+///////+/v8vAQUBAQEBBAIU8f/+//////7//icAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOvL/////////////////////////3Nj/////////////////////////9EAAAAAAAAAAAAAAAAAAAAAAAAbr////////////////4hsAAAAAU/////8AAAAA/////1EAAAAAHOP////////////////rBgAAAAAAAAD/////////////////////////////////////////////////////////////////////////////////////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQEBAQEBAQECAgICAgICAgICAgMDAwMDAwMDAwMDBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEAwMDAwMDAwMDAwMCAgICAgICAgICAgEBAQEBAQEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABABHu//7///////7//iYAAgAAAAABAAHX//3//////v/+JwACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOvL///////////////////////////////////////////////////RAAAAAAAAAAAAAAAAAAAAAAAAAUv////////////////guAAAAAFH0/////xoAABr/////9FAAAAAAMPn///////////////9PAAAAAAAAAP////////////////////////////////////////////////////////////////////////////////////8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAQEBAQECAgICAgICAgIDAwMDAwMDAwMDBAQEBAQEBAQEBAUFBQUFBQUFBQUFBQUFBAQEBAQEBAQEBAMDAwMDAwMDAwMCAgICAgICAgIBAQEBAQEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAEe7//v///////v/+JwACAAAAAAEAAdb//f/////+//4nAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOvL////////////////////////////////////////////////0QAAAAAAAAAAAAAAAAAAAAAAAAACr////////////////fwAAAABv/v//////rhoarv///////m0AAAAAgv///////////////6oAAAAAAAAA/////////////////////////////////////////////////////////////////////////////////////wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQEBAQECAgICAgICAgMDAwMDAwMDAwQEBAQEBAQEBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUEBAQEBAQEBAMDAwMDAwMDAwICAgICAgICAQEBAQEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAR7v/+///////+/v4pAgQAAQEAAwMN7P/+//////7//icAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOvL/////////////////////////////////////////////9EAAAAAAAAAAAAAAAAAAAAAAAAAABfH//////////////9sHAAAAVv3//////////////////////VQAAAAI3v//////////////7wMAAAAAAAD/////////////////////////////////////////////////////////////////////////////////////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQEBAQEBAgICAgICAgMDAwMDAwMEBAQEBAQEBQUFBQUFBQUGBgYGBgYGBgYGBgYGBgYGBgYGBgUFBQUFBQUFBAQEBAQEBAMDAwMDAwMCAgICAgICAQEBAQEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABABHu//7////////8/5oAAAAAAAAAAH3//P///////v/+JwACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOvL///////////////////////////////////////////RAAAAAAAAAAAAAAAAAAAAAAAAAAAA7////////////////bQAAABvx////////////////////////7xkAAABw////////////////NQAAAAAAAP////////////////////////////////////////////////////////////////////////////////////8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAQEBAgICAgICAgMDAwMDAwQEBAQEBAQFBQUFBQUGBgYGBgYGBwcHBwcHBwcHBwcHBwcHBwYGBgYGBgYFBQUFBQUEBAQEBAQEAwMDAwMDAgICAgICAgEBAQEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAEe7//v/////////9/5AbAwEBAhV8/P3+///////+//4nAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOvL////////////////////////////////////////0QAAAAAAAAAAAAAAAAAAAAAAAAAAAAHL///////////////INAAAApf//////////////////////////oQAAAA7z//////////////9xAAAAAAAA/////////////////////////////////////////////////////////////////////////////////////wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQEBAQICAgICAgMDAwMDAwQEBAQEBAUFBQUFBQYGBgYGBwcHBwcHBwcICAgICAgICAgIBwcHBwcHBwcGBgYGBgUFBQUFBQQEBAQEBAMDAwMDAwICAgICAgEBAQEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAR7v/+///////////+//LX2NjX7f////////////7//icAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOvL/////////////////////////////////////9EAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAov//////////////rgAAABz6///////////////////////////6GgAAALD//////////////5kAAAAAAAD/////////////////////////////////////////////////////////////////////////////////////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQEBAQECAgICAgIDAwMDAwQEBAQEBQUFBQUGBgYGBgYHBwcHBwgICAgICAgICQkJCQkJCAgICAgICAgHBwcHBwYGBgYGBgUFBQUFBAQEBAQDAwMDAwICAgICAgEBAQEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABABHu//7////////////8/////////P///////////v/+KAACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOvL///////////////////////////////////RAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADE//////////////9sAAAAdP////////////////////////////9xAAAAb///////////////wAAAAAAAAP////////////////////////////////////////////////////////////////////////////////////8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQEBAgICAgICAwMDAwQEBAQEBQUFBQUGBgYGBwcHBwcICAgICAkJCQkJCQkJCQkJCQkJCQkJCQkJCAgICAgHBwcHBwYGBgYFBQUFBQQEBAQEAwMDAwICAgICAgEBAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAEe7//v/////////////+/f39/f7////////////+/+4SAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOvL////////////////////////////////0QAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOL//////////////zYAAAC2/////////////////////////////7MAAAA6///////////////eAAAAAAAA/////////////////////////////////////////////////////////////////////////////////////wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQEBAQICAgICAwMDAwMEBAQEBQUFBQYGBgYGBwcHBwgICAgJCQkJCQoKCgoKCgoKCgoKCgoKCgoKCgkJCQkJCAgICAcHBwcGBgYGBgUFBQUEBAQEAwMDAwMCAgICAgEBAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAR7v/+//////////////////////////////////z+xwACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOvL/////////////////////////////9EAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA8///////////////HAAAAOH/////////////////////////////3QAAAB///////////////+sAAAAAAAD/////////////////////////////////////////////////////////////////////////////////////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQEBAgICAgMDAwMDBAQEBQUFBQYGBgYHBwcHCAgICAkJCQkKCgoKCwsLCwsLCwsLCwsLCwsLCwsLCgoKCgkJCQkICAgIBwcHBwYGBgYFBQUFBAQEAwMDAwMCAgICAQEBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABABHu//7/////////////////////////////////+/9vAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOvP///////////////////////////VAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD+//////////////8GAAAA+P/////////////////////////////1AAAACP//////////////+AAAAAAAAP////////////////////////////////////////////////////////////////////////////////////8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQEBAQICAgICAwMDBAQEBAUFBQUGBgYHBwcHCAgICQkJCQoKCgoLCwsLDAwMDAwMDAwMDAwMDAwMDAsLCwsKCgoKCQkJCQgICAcHBwcGBgYFBQUFBAQEBAMDAwICAgICAQEBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAEe7//v////////////////////////////////3+5AwBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAX3v//////////////////////////4xoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPz//////////////wsAAAD1//////////////////////////////EAAAAO///////////////6AAAAAAAA/////////////////////////////////////////////////////////////////////////////////////wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAQECAgICAgMDAwQEBAQFBQUGBgYHBwcHCAgICQkJCgoKCwsLCwwMDAwNDQ0NDQ0NDQ0NDQ0NDQ0NDAwMDAsLCwsKCgoJCQkICAgHBwcHBgYGBQUFBAQEBAMDAwICAgICAQEBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAR7v/+///////////////////////////////9/P9LAAMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAF9T/////////////////////////////2RoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA8///////////////GwAAAOT/////////////////////////////4QAAAB3///////////////AAAAAAAAD/////////////////////////////////////////////////////////////////////////////////////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQEBAgICAgIDAwMEBAQEBQUFBgYGBwcHCAgICQkJCgoKCwsLDAwMDQ0NDQ4ODg4ODg4ODg4ODg4ODg4NDQ0NDAwMCwsLCgoKCQkJCAgIBwcHBgYGBQUFBAQEBAMDAwICAgICAQEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABABHu//7////////////+/v7+/v7+/v7+/v78+///cQADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABfU////////////////////////////////2RoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADV//////////////83AAAAtP////////////////////////////+yAAAAOf//////////////3wAAAAAAAP////////////////////////////////////////////////////////////////////////////////////8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAQECAgICAwMDBAQEBAUFBgYGBwcHCAgICQkJCgoLCwsMDAwNDQ0ODg4ODw8PDw8PDw8PDw8PDw8PDw4ODg4NDQ0MDAwLCwsKCgkJCQgICAcHBwYGBgUFBAQEBAMDAwICAgIBAQEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAEe7//v//////////////////////////////308AAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAX1P//////////////////////////////////2RoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALX//////////////3AAAAB1/////////////////////////////3UAAABx///////////////CAAAAAAAA/////////////////////////////////////////////////////////////////////////////////////wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQEBAgICAgMDAwMEBAQFBQYGBgcHBwgICQkJCgoLCwsMDAwNDQ4ODg8PDxAQEBAQEBAREREREBAQEBAQEA8PDw4ODg0NDAwMCwsLCgoJCQkICAcHBwYGBgUFBAQEAwMDAwICAgIBAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAR7v/+///////////+/v7+/v7+/v7+/v7swm8NAAMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAF9T/////////////////////////////////////2RoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAlf//////////////qwAAABv7///////////////////////////6GgAAAKv//////////////54AAAAAAAD/////////////////////////////////////////////////////////////////////////////////////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAQICAgIDAwMDBAQEBQUGBgYHBwgICAkJCgoLCwsMDA0NDQ4ODw8PEBAQERERERESEhISEhISEhEREREREBAQDw8PDg4NDQ0MDAsLCwoKCQkICAgHBwYGBgUFBAQEAwMDAwICAgIBAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABABHu//7///////7//kgnKScnJycnJycnJxMAAAADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABfU////////////////////////////////////////2RoAAAAAAAAAAAAAAAAAAAAAAAAAAABw///////////////1DwAAAKX//////////////////////////6MAAAAQ9f//////////////bgAAAAAAAP////////////////////////////////////////////////////////////////////////////////////8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQEBAgICAgMDAwQEBAUFBgYGBwcICAkJCQoKCwsMDA0NDQ4ODw8QEBARERESEhISExMTExMTExMTExISEhIREREQEBAPDw4ODQ0NDAwLCwoKCQkJCAgHBwYGBgUFBAQEAwMDAgICAgEBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAEe7//v///////v/+HwAAAAAAAAAAAAAAAAEEAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAX1P//////////////////////////////////////////2RoAAAAAAAAAAAAAAAAAAAAAAAAAAC7///////////////9sAAAAG/L////////////////////////xGgAAAG3///////////////83AAAAAAAA/////////////////////////////////////////////////////////////////////////////////////wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAQICAgIDAwMEBAQFBQYGBgcHCAgJCQoKCwsMDAwNDQ4ODw8QEBEREhISExMTExQUFBQUFBQUFBQUFBMTExMSEhIRERAQDw8ODg0NDAwMCwsKCgkJCAgHBwYGBgUFBAQEAwMDAgICAgEBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAR7v/+///////+//4pAgQCAgICAgICAgIBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAF9T/////////////////////////////////////////////2RoAAAAAAAAAAAAAAAAAAAAAAAAAAeb//////////////9wIAAAAVv7//////////////////////VQAAAAI3f//////////////7wQAAAAAAAD/////////////////////////////////////////////////////////////////////////////////////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQEBAgICAwMDAwQEBQUFBgYHBwgICQkKCgsLDAwNDQ4ODw8QEBEREhITExMUFBQVFRUVFRUVFRUVFRUVFRQUFBMTExISEREQEA8PDg4NDQwMCwsKCgkJCAgHBwYGBQUFBAQDAwMDAgICAQEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABABHu//7///////7//icAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABfU////////////////////////////////////////////////2RoAAAAAAAAAAAAAAAAAAAAAAAAAof///////////////38AAAAAcf7///////////////////5uAAAAAID///////////////+lAAAAAAAAAP////////////////////////////////////////////////////////////////////////////////////8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAQICAgIDAwMEBAUFBQYGBwcICAkJCgoLDAwNDQ4ODw8QEBEREhITExQUFRUVFhYWFhcXFxcXFxcXFhYWFhUVFRQUExMSEhEREBAPDw4ODQ0MDAsKCgkJCAgHBwYGBQUFBAQDAwMCAgICAQEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAEe7//v///////v/+JwACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAX1P//////////////////////////////////////////////////2RoAAAAAAAAAAAAAAAAAAAAAAABT////////////////9y8AAAAAV/L////////////////xVgAAAAAx9////////////////0MAAAAAAAAA/////////////////////////////////////////////////////////////////////////////////////wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQECAgICAwMDBAQEBQUGBgcHCAgJCQoLCwwMDQ0ODw8QEBEREhITFBQVFRYWFhcXFxgYGBgYGBgYGBgYGBcXFxYWFhUVFBQTEhIRERAQDw8ODQ0MDAsLCgkJCAgHBwYGBQUEBAQDAwMCAgICAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAR7v/+///////+//4nAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAF9T/////////////////////////9vX/////////////////////////2RoAAAAAAAAAAAAAAAAAAAAAAATh////////////////4hkAAAAAG6X7///////////6oxoAAAAAGuP////////////////dAQAAAAAAAAD/////////////////////////////////////////////////////////////////////////////////////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAQICAgMDAwQEBAUFBgYHBwgICQkKCwsMDA0ODg8PEBEREhITFBQVFRYWFxcYGBgZGRkZGRkZGRkZGRkZGRgYGBcXFhYVFRQUExISEREQDw8ODg0MDAsLCgkJCAgHBwYGBQUEBAQDAwMCAgIBAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABABHu//7///////7//icAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABfU//////////////////////////RAOvL/////////////////////////2RoAAAAAAAAAAAAAAAAAAAAAAHT/////////////////0BoAAAAAABt2teL29uK0dRsAAAAAABvS/////////////////3sAAAAAAAAAAP////////////////////////////////////////////////////////////////////////////////////8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQECAgICAwMDBAQFBQYGBwcICAkJCgsLDAwNDg4PEBAREhITExQVFRYWFxgYGRkZGhoaGhsbGxsbGxsbGhoaGhkZGRgYFxYWFRUUExMSEhEQEA8ODg0MDAsLCgkJCAgHBwYGBQUEBAMDAwICAgIBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAEe7//v///////v/+JwACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAX1P/////////////////////////0QAAAOvL/////////////////////////2RoAAAAAAAAAAAAAAAAAAAAAEPP/////////////////4i4AAAAAAAAAAAAAAAAAAAAAAAAv4//////////////////uEwAAAAAAAAAA/////////////////////////////////////////////////////////////////////////////////////wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQICAgMDAwQEBAUFBgYHBwgJCQoLCwwNDQ4PDxARERITExQVFRYXFxgYGRkaGhsbGxwcHBwcHBwcHBwcHBsbGxoaGRkYGBcXFhUVFBMTEhEREA8PDg0NDAsLCgkJCAcHBgYFBQQEBAMDAwICAgEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAR7v/+///////+//4nAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAF9T/////////////////////////9EAAAAAAOvL/////////////////////////2RoAAAAAAAAAAAAAAAAAAAAAhf//////////////////938HAAAAAAAAAAAAAAAAAAAIgPj//////////////////3AAAAAAAAAAAAD/////////////////////////////////////////////////////////////////////////////////////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQECAgICAwMDBAQFBQYGBwcICQkKCgsMDQ0ODw8QERESExQUFRYWFxgYGRoaGxscHB0dHR0dHh4eHh4eHR0dHR0cHBsbGhoZGBgXFhYVFBQTEhEREA8PDg0NDAsKCgkJCAcHBgYFBQQEAwMDAgICAgEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABABHu//7///////7//icAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABfU//////////////////////////RAAAAAAAAAOvL/////////////////////////2RoAAAAAAAAAAAAAAAAAAAAM5f///////////////////9xtDgAAAAAAAAAAAAAPb93////////////////////ZBgAAAAAAAAAAAP////////////////////////////////////////////////////////////////////////////////////8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQICAgMDAwQEBQUGBgcHCAgJCgoLDAwNDg8PEBESEhMUFRUWFxgYGRoaGxwcHR0eHh4fHx8fHx8fHx8fHx8eHh4dHRwcGxoaGRgYFxYVFRQTEhIREA8PDg0MDAsKCgkICAcHBgYFBQQEAwMDAgICAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAEe7//v///////v/+JwACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAX1P/////////////////////////0QAAAAAAAAAAAOvL/////////////////////////2RoAAAAAAAAAAAAAAAAAAABO///////////////////////zrm85HgoKHjlwr/P//////////////////////kkAAAAAAAAAAAAA/////////////////////////////////////////////////////////////////////////////////////wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQECAgICAwMEBAQFBQYGBwgICQoKCwwMDQ4PDxAREhMTFBUWFxcYGRoaGxwcHR4eHx8fICAgISEhISEhISEgICAfHx8eHh0cHBsaGhkYFxcWFRQTExIREA8PDg0MDAsKCgkICAcGBgUFBAQEAwMCAgICAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAR7v/+///////+//4nAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAF9T/////////////////////////9EAAAAAAAAAAAAAAOvL/////////////////////////2RoAAAAAAAAAAAAAAAAAAACc//////////////////////////////////////////////////////////+IAAAAAAAAAAAAAAD/////////////////////////////////////////////////////////////////////////////////////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQICAgMDAwQEBQUGBgcHCAkJCgsMDA0ODw8QERITFBQVFhcYGRkaGxwcHR4eHyAgISEhIiIiIiIiIiIiIiIiISEhICAfHh4dHBwbGhkZGBcWFRQUExIREA8PDg0MDAsKCQkIBwcGBgUFBAQDAwMCAgIBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABABHu//7///////7//icAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABfU//////////////////////////RAAAAAAAAAAAAAAAAAOvL/////////////////////////2RoAAAAAAAAAAAAAAAAAAAjK////////////////////////////////////////////////////////vgQAAAAAAAAAAAAAAP////////////////////////////////////////////////////////////////////////////////////8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQECAgICAwMEBAUFBgYHBwgICQoLCwwNDg8PEBESExQVFRYXGBkaGxscHR4fHyAhISIiIyMjJCUlJSUlJSUlJCMjIyIiISEgHx8eHRwbGxoZGBcWFRUUExIREA8PDg0MCwsKCQgIBwcGBgUFBAQDAwICAgIBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAEu7//v///////v/+KAACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAX1P/////////////////////////0PwAAAAAAAAAAAAAAAAAAOvL/////////////////////////2RoAAAAAAAAAAAAAAAAAAB3i/////////////////////////////////////////////////////+EVAAAAAAAAAAAAAAAA/////////////////////////////////////////////////////////////////////////////////////wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQICAgMDAwQEBQUGBgcICAkKCgsMDQ4ODxAREhMUFRYWFxgZGhscHR4eHyAhISIjIyUlJygoKSorLCwrKikoKCclJSMjIiEhIB8eHh0cGxoZGBcWFhUUExIREA8ODg0MCwoKCQgIBwYGBQUEBAMDAwICAgEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAN6/7+///////+/vwiAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGNf/////////////////////////8jsAAAAAAAAAAAAAAAAAAAAAO/L/////////////////////////1xgAAAAAAAAAAAAAAAAAACnq///////////////////////////////////////////////////mJgAAAAAAAAAAAAAAAADd///////////////////////////////////////////////////////////////////////////////////dAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQECAgICAwMEBAUFBgYHBwgJCQoLDA0NDg8QERITFBUWFxgZGRobHB0eHyAhISIjJCUnKCosLjAyNDU1NTU0MjAuLCooJyUkIyIhISAfHh0cGxoZGRgXFhUUExIREA8ODQ0MCwoJCQgHBwYGBQUEBAMDAgICAgEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgC4//n+/v7+//r/1QQBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAjM//////////////////////////I7AAAAAAAAAAAAAAAAAAAAAAAAO/L/////////////////////////ywcAAAAAAAAAAAAAAAAAACni////////////////////////////////////////////////4CgAAAAAAAAAAAAAAAAAAKr//////////////////////////////////////////////////////////////////////////////////6oAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQICAgMDBAQEBQUGBwcICQkKCwsMDQ4PEBESExQVFhcYGRobHB0eHyAgISIjJCYnKSouMDU4O0BCREVFREJAOzg1MC4qKScmJCMiISAgHx4dHBsaGRgXFhUUExIREA8ODQwLCwoJCQgHBwYFBQQEBAMDAgICAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACATL0//////////9JAAMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAcf/////////////////////////yOwAAAAAAAAAAAAAAAAAAAAAAAAAAO/L/////////////////////////cAAAAAAAAAAAAAAAAAAAAB3M/////////////////////////////////////////////8waAAAAAAAAAAAAAAAAAAAAQP7////////////////////////////////////////////////////////////////////////////////+QAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQECAgICAwMEBAUFBgYHCAgJCgoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmKCotMDY7QUZLUFRXWFhXVFBLRkE7NjAtKigmJSQjIiEgHx4dHBsaGRgXFhUUExIREA8ODQwLCgoJCAgHBgYFBQQEAwMCAgICAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACADjE9v7+/vnPSwACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADO////////////////////////8jsAAAAAAAAAAAAAAAAAAAAAAAAAAAAAO/L////////////////////////LAAAAAAAAAAAAAAAAAAAAAAmb//////////////////////////////////////////+XBwAAAAAAAAAAAAAAAAAAAAAAkP///////////////////////////////////////////////////////////////////////////////5AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQICAgMDBAQEBQYGBwcICQkKCwwNDg4PEBESExQWFxgZGhscHR4fICEiIyQlJykrLzM5QEhQWF9lam1ubm1qZV9YUEhAOTMvKyknJSQjIiEgHx4dHBsaGRgXFhQTEhEQDw4ODQwLCgkJCAcHBgYFBAQEAwMCAgIBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAAfKScoIgAAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPb///////////////////////I7AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAO/L///////////////////////QAAAAAAAAAAAAAAAAAAAAAAABN5P/////////////////////////////////////iSQAAAAAAAAAAAAAAAAAAAAAAAAABa/X///////////////////////////////////////////////////////////////////////////VrAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQEBAgICAwMEBAUFBgYHCAgJCgsMDA0ODxAREhMUFRcYGRobHB0eICEiIyQlJicpLC80PEROWWNufI2ep7a2p56NfG5jWU5EPDQvLCknJiUkIyIhIB4dHBsaGRgXFRQTEhEQDw4NDAwLCgkICAcGBgUFBAQDAwICAgEBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAQAAAAAAAAMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA8P/////////////////////yOwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAO/L/////////////////////7gAAAAAAAAAAAAAAAAAAAAAAAAALhPT////////////////////////////////zfwsAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEkl8iIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiHxJEgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQICAgMDBAQFBQYGBwgICQoKCwwNDg8QERITFBUWFxkaGxwdHyAhIiMkJSYnKSwvNT1GUV5shLTb7vf5+/v59+7btIRsXlFGPTUvLCknJiUkIyIhIB8dHBsaGRcWFRQTEhEQDw4NDAsKCgkICAcGBgUFBAQDAwICAgEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgICAgIBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAC8////////////////////9D8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOvL///////////////////+5AAAAAAAAAAAAAAAAAAAAAAAAAAAAFIPp///////////////////////////qgBQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAgICAwMEBAUFBgcHCAkJCgsMDQ4PEBESExQVFhcYGhscHR8gISIjJSYnKCkrLjQ8RlFhcp/f+v7///////////76359yYVFGPDQuKykoJyYlIyIhIB8dHBsaGBcWFRQTEhEQDw4NDAsKCQkIBwcGBQUEBAMDAgICAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFL///////////////////I7AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAO/L//////////////////1AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAZSnuX//////////////////++pUAYAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQICAgMDBAQFBQYGBwgICQoLDAwNDg8QERIUFRYXGBkbHB0fICEiJCUmJygpLC4zOkJQX3Kn6f7////////////////+6adyX1BCOjMuLCkoJyYlJCIhIB8dHBsZGBcWFRQSERAPDg0MDAsKCQgIBwYGBQUEBAMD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AAAAAAAAAAAAAAAAAAGO//////////lmAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAgICAwMEBAUFBgcICAkKCwwNDg8QERITFBUXGBkbHB4fISIkJicpKywuMDE0NjxFUmJ2jez//////////////////////////////////+yNdmJSRTw2NDEwLiwrKScmJCIhHx4cGxkYFxUUExIREA8ODQwLCgkICAcGBQUEBAMDAgICAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOVJC+5v///////+a+j1QOAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEmv///////////////////////5wCAAAAAAAAAAAAAAAAAAAAACLJ////wTMAAAAAAAAAAAAAAAAAAAAAAAAAX/3/////////dwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQECAgIDAwQEBQYGBwgJCgoLDA0ODxAREhQVFhcZGhwdHyAiIyUnKCosLS8xMjY5QEtaa4Gz/////////////////////////////////////7OBa1pLQDk2MjEvLSwqKCclIyIgHx0cGhkXFhUUEhEQDw4NDAsKCgkIBwYGBQQEAwMCAgIBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAUf9P8////////////////+9N+EwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAG7//////////////////////////2wAAAAAAAAAAAAAAAAAAAAfyf//////6WEAAAAAAAAAAAAAAAAAAAAAAC7t/////////7kDAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAgICAwMEBAUFBgcICAkKCwwNDg8QERITFBUXGBkbHB4fISIkJicpKy0uMDI0NzxFUWJ1i+b/////////////////////////////////////5ot1YlFFPDc0MjAuLSspJyYkIiEfHhwbGRgXFRQTEhEQDw4NDAsKCQgIBwYFBQQEAwMCAgIBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJaeP////////////////////////iZwkAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAlBZV8xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAk5f//////////////////////////4yQAAAAAAAAAAAAAAAAAAKH//////////5YTAAAAAAAAAAAAAAAAAAAAp///////////UwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQECAgIDAwQEBQYGBwgJCgoLDA0ODxARExQVFhcZGhwdHiAiIyUnKCosLi8xMzU6QEtYa4Cr////////////////5c/Hx8/l////////////////q4BrWEtAOjUzMS8uLCooJyUjIiAeHRwaGRcWFRQTERAPDg0MCwoKCQgHBgYFBAQDAwICAgEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKrX/////////2MHy///ywdj/////////sykAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQ4yspnwuAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAaPQcAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIL/////////////////////////////ggAAAAAAAAAAAAAAAAAAuv///////////8YvAAAAAAAAAAAAAAAAACDi//////////sxAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAgICAwMEBAUFBgcHCAkKCwwNDg8QERITFBYXGBkbHB4fISIkJicpKy0uMDI1NzxEUWF1it3//////////////9apoJuboKnW///////////////dinVhUUQ8NzUyMC4tKyknJiQiIR8eHBsZGBcWFBMSERAPDg0MCwoJCAcHBgUFBAQDAwICAgEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEnh///////ihj4dKNn//9koHT6F4f//////30cAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADIz8/////+VlAAAAAAAAAAAAAAAAAAAAAAAAAAAABpbNcgAAAAAAAAAAAAAAAAQICgsJBQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAN5f/////////////////////////////kCwAAAAAAAAAAAAAAAABH+v///////////9AJAAAAAAAAAAAAAAAAav3//////////DUAAAAAAAAAAAAALRMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQECAgIDAwQEBQYGBwgJCgoLDA0ODxARExQVFhcZGhsdHiAiIyUnKCosLi8xMzU5QUpYaX6i/v/////////////mppiNh4eNmKbm//////////////6ifmlYSkE5NTMxLy4sKignJSMiIB4dGxoZFxYVFBMREA8ODQwLCgoJCAcGBgUEBAMDAgICAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABR7//////kdw4AAAAa2f//2RoAAAAOd+D/////7k8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACN//////////5YAAAAAAAAAAAAAAAAAAAAAAAAAABf////ggAAAAAAAAYvUYWqxdbf4NfIqnxLLgEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEb9//////////////////////////////xCAAAAAAAAAAAAAAAAAACB////////////6AoAAAAAAAAAAAAAAACU////////////bAAAAAAAAAAAAHv6oAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAgICAwMEBAUFBgcHCAkKCwwNDg8QERITFBYXGBkbHB4fISIkJicpKy0uMDI1NzxFUGBzitb//////////////7+Xh3x3d3yHl7///////////////9aKc2BQRTw3NTIwLi0rKScmJCIhHx4cGxkYFxYUExIREA8ODQwLCgkIBwcGBQUEBAMDAgICAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAARu7/////oisAAAAAAB/a///aHwAAAAAAI6H/////7UMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPf///////////9sSAAAAAAAAAAAAAAAAAAAAAAAAAE7/////gAAAAAAhyv//////////////////ungyAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAfP///////////////////////////////3oAAAAAAAAAAAAAAAAAAA67//////////1fAAAAAAAAAAAAAAAAAJ/////////////cFwAAAAAAAAB5///PAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQECAgIDAwQEBQYGBwgJCgoLDA0ODxASExQVFhcZGhsdHiAhIyUmKCosLS8xMzY5QEpXaX2c+//////////////znIp6bmhobnqKnPP/////////////+5x9aVdKQDk2MzEvLSwqKCYlIyEgHh0bGhkXFhUUExIQDw4NDAsKCgkIBwYGBQQEAwMCAgIBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACvg/////XsBAAAAAAAAGdf//9cZAAAAAAAAAnz9////3igAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAuy////64Wg/////30AAAAAAAAAAAAAAAAAAAAAAAAAAH//////fQAAABCQ//////////////////////GzQQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACd////////////////////////////////nAAAAAAAAAAAAAAAAAAAACbn/////////ogAAAAAAAAAAAAAAAAErv////////////+0HgAAAAAMiv7//9gAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAgICAwMEBAUFBgcHCAkKCwwNDg8QERITFBYXGBkbHB4fISIkJicpKywuMDI0NzxET19yiM7//////////////86Rf29kXV1kb3+Rzv//////////////zohyX09EPDc0MjAuLCspJyYkIiEfHhwbGRgXFhQTEhEQDw4NDAsKCQgHBwYFBQQEAwMCAgIBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFtv////tkAAAAAAAAAAABivr6iQEAAAAAAAAAAGT8////sgQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAII0l4uP////xfAASf////8nAcAAAAAAAAAAAAAAAAAAAAAAAAAID/////ggAAAAB7///////////////////////9sTgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKr///////////////////////////////+pAAAAAAAAAAAAAAAAAAAAAFX6/////////48EAAAAAAAAAAAAAAOo///////////////fekE8ac3/////0AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQECAgIDAwQEBQYGBwgJCgoLDA0ODxESExQVFhgZGhsdHiAhIyUmKCorLS8xMzU5QElWaHuW+P/////////////9pId1ZlxXV1xmdYek/f/////////////4lntoVklAOTUzMS8tKyooJiUjISAeHRsaGRgWFRQTEhEPDg0MCwoKCQgHBgYFBAQDAwICAgEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGj/////eQAAAAAAAAAAAAAJUlEJAAAAAAAAAAAAAHz/////ZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAoWbHu/f//////9yYAAGb//////+GBOAEAAAAAAAAAAAAAAAAAAAAAAIv/////gAAAAAB3////6tPT6v///////////////4YMAAAAAAAAAAAAAAAAAAAAAAAAAAAAo////////////////////////////////6IAAAAAAAAAAAAAAAAAAAAAApD///P3/////44EAAAAAAAAAAAAAID///////////////////////////+iAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAgICAwMDBAUFBgcHCAkKCwwNDg8QERITFRYXGBkbHB4fISIkJScpKiwuMDIzNzxETl5xhsb//////////////+GSf25gV1JSV2Buf5Lh///////////////GhnFeTkQ8NzMyMC4sKiknJSQiIR8eHBsZGBcWFRMSERAPDg0MCwoJCAcHBgUFBAMDAwICAgEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAT5P///6ICAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAqT////jEgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAtfuL////////////+iRcxv//////////0mkwIAAAAAAAAAAAAAAAAAAA0xP//////fQAAAAB3kT8hEhIhO4Ll/////////////9U9AAAAAAAAAAAAAAAAAAAAAAAAAACJ////////////////////////////////hwAAAAAAAAAAAAAAAAAAAAAADZLKUErw/////40AAAAAAAAAAAAAT/v//////////////////////////3AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQECAgIDAwQEBQYGBwgJCgoLDA0OEBESExQVFhgZGhsdHiAhIyQmKCkrLS8xMjU4P0hVZnqS8///////////////uIp4aF1VUFBVXWh4irj///////////////OSemZVSD84NTIxLy0rKSgmJCMhIB4dGxoZGBYVFBMSERAODQwLCgoJCAcGBgUEBAMDAgICAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAH3////kJgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJ+T///98AAAAAAAAAAAAAAAAAAAAAAAAAAADctn/////////////////w9X//////////////aIoAAAAAAAAAAAAAAAAYvT/////////ggAAAAAAAAAAAAAAABSP//////////////RbAAAAAAAAAAAAAAAAAAAAAAAAAFn///////////////////////////////9XAAAAAAAAAAAAAAAAAAAAAAAAAAQAAErw/////48EAAAAAAAAAABl+f/////////////////////////yKwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAgICAwMDBAUFBgcHCAkKCwwNDg8QERITFRYXGBobHB4fICIkJScpKiwuMDEzNztCTVxuhL3///////////////OXg3FjWlNPT1NaY3GDl/P//////////////72EblxNQjs3MzEwLiwqKSclJCIgHx4cGxoYFxYVExIREA8ODQwLCgkIBwcGBQUEAwMDAgICAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAS1P///3cAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAd////9IRAAAAAAAAAAAAAAAAAAAAAAAAI7H//////////////////////////////////////90hAAAAAAAAAAAAAHf/////////////gAAAAAAAAAAAAAAAAABU9f////////////9+AAAAAAAAAAAAAAAAAAAAAAAAG/L/////////////////////////////8RoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAErs/////44EAAAAAAAAVe3//////////////////////////54EAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQECAgIDAwQEBQUGBwgJCQoLDA0OEBESExQVFhgZGhwdHiAhIyQmKCkrLS8wMjU4PUdUZXiP7f//////////////zY98bF9WUU9PUVZfbHyPzf//////////////7Y94ZVRHPTg1MjAvLSspKCYkIyEgHh0cGhkYFhUUExIREA4NDAsKCQkIBwYFBQQEAwMCAgIBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFP8///hDQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAO4///+1AAAAAAAAAAAAAAAAAAAAAAAEjY/////////////////////////////////////////5oAAAAAAAAAAACF////////////////fQAAAAAXipNeFwAAAABX//////////////+BAAAAAAAAAAAAAAAAAAAAAAAAp/////////////////////////////+lAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAErw/////40AAAAAAVfz///////////////////////////pMQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAQICAwMDBAUFBgcHCAkKCwwNDg8QERIUFRYXGBobHB4fICIjJScoKiwtLzEzNzpBTVttg7P///////////////2kh3VnXFRQT09QVFxndYek/f//////////////s4NtW01BOjczMS8tLCooJyUjIiAfHhwbGhgXFhUUEhEQDw4NDAsKCQgHBwYFBQQDAwMCAgEBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAkP///4cAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACI////jgAAAAAAAAAAAAAAAAAAAABP6///////////////////////////////////////////3QAAAAAAAAAAeP//////////////////ggAAAAaI///regAAAACU//////////////93AAAAAAAAAAAAAAAAAAAAAAA+/v///////////////////////////DwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAErw/////48EAABJ+////////////////////////////14AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQECAgIDAwQEBQUGBwgJCQoLDA0OEBESExQVFxgZGhwdHiAhIyQmJykrLC4wMjU3PUZTY3eN5v//////////////4ZR/b2JYUk9OTk9SWGJvf5Th///////////////mjXdjU0Y9NzUyMC4sKyknJiQjISAeHRwaGRgXFRQTEhEQDg0MCwoJCQgHBgUFBAQDAwICAgEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA6////+PgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD/+//+9DQAAAAAAAAAAAAAAAAAASPL////////////////////////////////////////////tAAAAAAAAAGb///////////////z/////gAAAAAB6////qQQAABHo//////////////9mAAAAAAAAAAAAAAAAAAAAAACZ//////////////////////////+XAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAErs/////44EADLV//////////////////////////d3AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQICAgMDBAQFBgcHCAkKCwwNDg8QERIUFRYXGBobHB4fICIjJScoKistLzEyNTpBS1lrgav///////////////+5i3lqXlZRT05OT1FWXmp5i7n///////////////+rgWtZS0E6NTIxLy0rKignJSMiIB8eHBsaGBcWFRQSERAPDg0MCwoJCAcHBgUEBAMDAgICAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAH+b//9oWAAAAAAAAAAAAAAAAAAAHBwAAAAAAAAAAAAAAAAAAF9z//+UeAAAAAAAAAAAAAAAAAD71/////////////////////////////////////////////8gAAAAAAAA9////////////////gHb/////fQAAAAB6////dgAAAIT///////////////04AAAAAAAAAAAAAAAAAAAAABrP////////////////////////zRkAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAErw/////40AACPQ///////////////////////eTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQECAgIDAwQEBQUGBwgJCQoLDA0OEBESExQVFxgZGhwdHiAhIyQmJykrLC4wMTQ3PERRYXWL3f//////////////85iEcmRaVFFQT09QUVRaZHKEmPP//////////////92LdWFRRDw3NDEwLiwrKScmJCMhIB4dHBoZGBcVFBMSERAODQwLCgkJCAcGBQUEBAMDAgICAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEhtK/v//wCYbHBkAAAAAAAAAAAA1o+LiozUAAAAAAAAAAAAZHBsnwf///UkbEQAAAAAAAAAAAAAZ2P//////////////////////////////////////////////ZAAAAAAAENX///////////////8vAIH/////ggAAAAB7///vFgAAPP///////////////9EOAAAAAAAAAAAAAAAAAAAAACzW/////////////////////9YqAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAErw/////48EACbR//////////r////////XliAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQICAgMDBAQFBgYHCAkKCwwNDg8QERIUFRYXGRobHB4fICIjJSYoKistLzAyNTlASlhpf6L+///////////////Nj31tYFdSUE9PT09QUldgbX2Pzf///////////////qJ/aVhKQDk1MjAvLSsqKCYlIyIgHx4cGxoZFxYVFBIREA8ODQwLCgkIBwYGBQQEAwMCAgIBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFHE1d/////w1tTW0YgLAAAAAAAAM93/////3TMAAAAAAAAMidHW1Nbw////39XDUAAAAAAAAAAAAJf////////////////k4f7//////////////////////////5QFAAAAAACQ////////////////7B8AAJ3/////gAAAAAB2//9cAAAg7v///////////////5AAAAAAAAAAAAAAAAAAAAAAACTC///////////////////BIwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAErs/////44EACe/t5i5//x4UnmdpJWGXhQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQECAgIDAwQEBQUGBwgICQoLDA0OEBESExQVFxgZGhwdHiAhIyQmJykqLC4vMTQ2PERQX3OJ1v///////////////aSHdmdcVVFQT09PT1BRVVxndoek/f//////////////1olzX1BEPDY0MS8uLCopJyYkIyEgHh0cGhkYFxUUExIREA4NDAsKCQgIBwYFBQQEAwMCAgIBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA5////////////////1MAAAAAAACT////////kwAAAAAAAFP////////////////lAAAAAAAAAABM/P///////////+2WXDQwU4PU/////////////////////9JnAAAAAAAAAOz////////////////TEQAAc///////fQAAAAB+/5QAABTW////////////////6gAAAAAAAAAAAAAAAAAAAAAAABB77//////////////uehAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAErw/////40AAA8IAAtYZQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQICAgMDBAQFBgYHCAkKCwwNDg8QERIUFRYXGRobHB4fISIjJSYoKSstLjAyNDg/SFdofJz7///////////////hlIBvYlhTUE9PT09PT1BTWGJvgJTh///////////////7nHxoV0g/ODQyMC4tKykoJiUjIiEfHhwbGhkXFhUUEhEQDw4NDAsKCQgHBgYFBAQDAwICAgEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADn////////////////UwAAAAAAALr///////+6AAAAAAAAU////////////////+UAAAAAAAAAEcL///////////+yQwAAAAAAACmY//////////////////iLKQAAAAAAAAAA7P///////////////9MSAACG////////ggAAAACHhwAAFNX////////////////pAAAAAAAAAAAAAAAAAAAAAAAAAAAbfsfl9P7+9OXHfhsAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAErw/////48FAAAOAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQECAgIDAwQEBQUGBwgICQoLDA0OEBESExQVFxgZGxwdHyAhIyQmJykqLC0vMTI2O0JOXnGHzv///////////////7eLeWpeVlJQT09PT09PUFJWXmp5i7f////////////////Oh3FeTkI7NjIxLy0sKiknJiQjISAfHRwbGRgXFRQTEhEQDg0MCwoJCAgHBgUFBAQDAwICAgEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFHD1d/////w1tTW0IcLAAAAAAAAfP///////3wAAAAAAAALh9HW1Nbw////39XDTwAAAAAAAABq/v/////////6iwkAACZrd0QAAACJ//////////////+wPwAAAAAAAAAAAACR////////////////7B4AAF3/////////gAAAAAAVAAAf7////////////////5AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAShIWVlIKAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAW14AAErs/////4sbj8FrAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQICAgMDBAQFBgYHCAkKCwwNDg8QERIUFRYXGRobHR4fISIjJSYoKSssLjAxNDg+SFVme5X4///////////////ymINyZFpUUFBPT09PT09QUFRaZHKDmPL///////////////iVe2ZVSD44NDEwLiwrKSgmJSMiIR8eHRsaGRcWFRQSERAPDg0MCwoJCAcGBgUEBAMDAgICAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABEbSv7//8AmGxwZAAAAAAAAAAAcuf////+5HAAAAAAAAAAAGRwbJ8L///1JGxEAAAAAAAAAD8H/////////6FoAABeY5v//8740AACp///////////SUgYAAAAAAAAAAAAAAA7S////////////////OwAAFe3/////////gQAAAAAAAED////////////////VEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFv6+FoAAErw/////9r///97AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQECAgIDAwQEBQUGBwgICQoLDA0OEBESExQWFxgZGxwdHyAhIyQmJykqLC0vMDI2OkJNXG+Fxf///////////////8yPfGxgV1FPTk9PT09PT05PUVdgbHyPzP///////////////8WFb1xNQjo2MjAvLSwqKScmJCMhIB8dHBsZGBcWFBMSERAODQwLCgkICAcGBQUEBAMDAgICAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAf5v//2hYAAAAAAAAAAAAAAAAWcK+vcBYAAAAAAAAAAAAAAAAX3f//5R4AAAAAAAAAAABF/v////////+YAAA4y////////90mADXq///////qgRQAAAAAAAAAAAAAAAAAADr9//////////////+CAAAAdv//////////ggAAAAAAmf///////////////z4AAAAAAAAAAAAAAAAAAAAAAAAAAAABCRAREREREREQCQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABc9P//+VsAAErw//////////98AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQICAgMDBAQFBgYHCAkKCwwNDg8QERIUFRYXGRobHR4fISIjJSYoKSssLi8xNDY9RlNleJHz///////////////9ood1ZlxUUE9OTk5OTk5OTk9QVFxmdYei/f//////////////85F4ZVNGPTY0MS8uLCspKCYlIyIhHx4dGxoZFxYVFBIREA8ODQwLCgkIBwYGBQQEAwMCAgIBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA6+///+PgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAED///+8DQAAAAAAAAAAAIX//////////8c7X/D//////////6wAALn////1ri0AAAAAAAAAAAAAAAAAAAAAAGX//////////////+YRAAACpP//////////gAAAAABz//////////////9mAAAAAAAAAAAAAAAAAAAAAAAAABVPfZ+1wcLCwsLCwsG1n31PFQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWvH/////9FwAAEji//////////57AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQECAgIDAwMEBQUGBwcICQoLDA0OEBESExQWFxgZGxwdHyAhIyQmJykqLC0vMDI1OUBMWm2DvP///////////////+CTf29hV1JPTk5OTk5OTk5OTk9SV2Fvf5Pg////////////////vINtWkxAOTUyMC8tLCopJyYkIyEgHx0cGxkYFxYUExIREA4NDAsKCQgHBwYFBQQDAwMCAgIBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAI////+IAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAi////40AAAAAAAAAAAAR1f////////////n/////////////7zQAkP//5E0AAAAAAAAAAAAAAAAAAAAAAAAAAHj//////////////5QAAAAAeuj/////////fQAAAAB6////////////ewAAAAAAAAAAAAAAAAAAAAAAAC+Z2vn///////////////////namC4AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFv1////////5yAABMT///////////98AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQICAgMDBAQFBgYHCAkKCwwNDg8QERIUFRYXGRobHR4fISIkJSYoKSssLi8xMzY7RVNid47t////////////////top4aV1VUE9OTk5OTk5OTk5OT1BVXWl4irb////////////////tjndiU0U7NjMxLy4sKykoJiUkIiEfHh0bGhkXFhUUEhEQDw4NDAsKCQgHBgYFBAQDAwICAgEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAUvz//+MOAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/m///7UAAAAAAAAAAAADf/////////////////////////////ZABt///dLwAAAAAAAAAAAAAAAAAAAAAAAAAAAH///////////////1YAAAAAF1yEdZr/////ggAAAAB7/////////4UAAAAAAAAAAAAAAAAAAAAAACOd+P//////////////////////////+JwiAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABc9P/////////ADQGH/f////////////98AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQEBAgIDAwMEBQUGBwcICQoLDA0ODxESExQWFxgZGxwdHyAiIyQmJykqKy0uMDE1OT9LWWuBsv////////////////KXgnFiWVNPTk1NTU5OTk5NTU1OT1NZYnGCl/L///////////////+ygWtZSz85NTEwLi0rKiknJiQjIiAfHRwbGRgXFhQTEhEPDg0MCwoJCAcHBgUFBAMDAwICAQEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAS0v///3gAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAeP///9IQAAAAAAAAAAAAZf////////////////////////////9mADv8///iOAAAAAAAAAAAAAAAAAAAAAAAAAAAAH7/////////////9VMAAAAAAAAAAIf/////gAAAAAB2//////97AAAAAAAAAAAAAAAAAAAAAABb5////////////////////////////////+ZgAwAAAAAAAAAAAAAAAAAAAAAAAAAAWvH//////////60BAqz///////////////58AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQICAgMDBAQFBgYHCAkKCwwNDg8QERIUFRYYGRobHR4gISIkJSYoKSssLi8xMzY7RFBhdYzl////////////////zI56a15VUE5NTU1NTU1NTU1NTU1OUFVea3qOzP///////////////+WMdWFQRDs2MzEvLiwrKSgmJSQiISAeHRsaGRgWFRQSERAPDg0MCwoJCAcGBgUEBAMDAgICAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB8////5CcAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACnl////ewAAAAAAAAAAAACO////////////////////////////8j8ABa3////ZJAAAAAAAAAAAAAAAAAAAAAAAAAAAAFz0/////////////44TAAAAAAAAAHn+////fQAAAAB7///2YQAAAAAAAAAAAAAAAAAAAAADjPf///////////////////////////////////qNAwAAAAAAAAAAAAAAAAAAAAAAAFv1////////////1RkARO7///////////////99AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAgIDAwMEBQUGBwcICQoLDA0ODxESExQWFxgaGxweHyAiIyQmJykqKy0uMDE0OD9JV2l/qv////////////////2ihnNkWlJOTUxMTU1NTU1NTU1MTE1OUlpkc4ai/f///////////////6p/aVdJPzg0MTAuLSsqKScmJCMiIB8eHBsaGBcWFBMSEQ8ODQwLCgkIBwcGBQUEAwMDAgIBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABPk////owIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACpv///+ISAAAAAAAAAAAAALH///////////////////////////+5BgAAIcf////EFAAAAAAAAAAAAAAAAAAAAAAAAAAAAD7W/////////////+SDPCISEiE0f/r/////ggAAAACF1D8AAAAAAAAAAAAAAAAAAAAAB5v///////////////////////////////////////+cCAAAAAAAAAAAAAAAAAAAAABc9P//////////////eQAATvD///////////////99AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQICAgMDBAQFBQYHCAkKCwwNDg8QERIUFRYYGRocHR4gISIkJScoKSssLi8xMzU7Q09fcond////////////////4JJ9bV9WT01MTExMTExMTExMTExMTE1PVl9tfZLg////////////////3YlyX09DOzUzMS8uLCspKCclJCIhIB4dHBoZGBYVFBIREA8ODQwLCgkIBwYFBQQEAwMCAgIBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGf/////ewAAAAAAAAAAAAAJUlEJAAAAAAAAAAAAAH3/////YwAAAAAAAAAAAAAAyP//////////////////////////+UcAAAAAI9b///+4EAAAAAAAAAAAAAAAAAAAAAAAAAAAAAyB+///////////////69PT6v//////////gwAAAAAFAAAAAAAAAAAAAAAAAAAAAAKN//////////////////////////////////////////+PAQAAAAAAAAAAAAAAAAAAWvH///////////////tvAAAATOr///////////////58AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAgICAwMEBQUGBwcICQoLDA0ODxESExQWFxgaGxweHyAiIyQmJykqLC0uMDE0Nz5IVmh9of7///////////////+1iXZmWlNOTEtLS0xMTExMTExMS0tLTE5TWmZ2ibX////////////////+oX1oVkg+NzQxMC4tLCopJyYkIyIgHx4cGxoYFxYUExIRDw4NDAsKCQgHBwYFBQQDAwICAgEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABbT////7ZAAAAAAAAAAAAYr6+okBAAAAAAAAAABm/P///7EEAAAAAAAAAAAAAADZ//////////////////////////+IAAAAAAAAMd////+tBQAAAAAAAAAAAAAAAAAAAAAAAAAAAAA0sfv/////////////////////////////fgAAAAAAAAAAAAAAAAAAAAAAAAAAZP////////////////////////////////////////////9lAAAAAAAAAAAAAAAAAFv1///////////////+cgAAAAAAT+7///////////////99AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQICAgMDBAQFBQYHCAkKCwwNDg8QERIUFRYYGRocHR4gISIkJScoKSssLi8xMzU7Qk5dcYfW////////////////8ZWAbmFWUExMS0tLS0tLS0tLS0tLS0tMTFBWYW6AlfH////////////////Wh3FdTkI7NTMxLy4sKykoJyUkIiEgHh0cGhkYFhUUEhEQDw4NDAsKCQgHBgUFBAQDAwICAgEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKd7////+fQIAAAAAAAAZ1///1xkAAAAAAAADf/7////cJwAAAAAAAAAAAAAAANr/////////////////////////qwAAAAAAAAAARe7///+cAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOKrw////////////////////////////hgAAAAAAAAAAAAAAAAAAAAAAACvt/////////////////////////////////////////////+wpAAAAAAAAAAAAAABc9P///////////////HEAAAAAAAAATvD///////////////9+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAgICAwMEBAUGBwcICQoLDA0ODxESExQWFxgaGxweHyAiIyUmJykqLC0uMDE0Nz1HVWZ7mvv////////////////LjHloXFNOS0pKSkpKSkpLS0pKSkpKSkpLTlNcaHmMy/////////////////uae2ZVRz03NDEwLi0sKiknJiUjIiAfHhwbGhgXFhQTEhEPDg0MCwoJCAcHBgUEBAMDAgICAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAARe7/////pCsAAAAAAB/a///aHwAAAAAAI6T/////7UIAAAAAAAAAAAAAAAAAxf////////////////////////xwN0NCPToXAAAAWPv///+nVEFFOgEAAAAAAAAAAAAAAAAAAAAAAAAAADB2uP3/////////////////tqj/////gAAAAAAAAAAAAAAAAAAAAAAArf///////////////////////////////////////////////6sAAAAAAAAAAAAAWvH///////////////pxAAAAAAAAAAAATOr///////////////99AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQICAgMDBAQFBQYHCAkKCgwNDg8QERIUFRYYGRocHR4gISMkJScoKissLi8xMjU6Qkxdb4bN/////////////////KCEcWNXT0tKSkpKSkpKSkpKSkpKSkpKSkpLT1djcYSg/P///////////////82Gb11MQjo1MjEvLiwrKignJSQjISAeHRwaGRgWFRQSERAPDg0MCgoJCAcGBQUEBAMDAgICAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAT+7/////5HoPAAAAGdn//9kZAAAAD3rg/////+1OAAAAAAAAAAAAAAAAAACB////////////////////////++vw9PPt7MlNAAAAbf//////8/btqjEAAAAAAAAAAAAAAAAAAAAAAAAAAAAALkp6qcbX4N/Vw6mEUC4AAIL/////fQAAAAAAAAAAAAAAAAAAAEn1////////////////////////////////////////////////9EcAAAAAAAAAAFv1///////////////+cgAAAAAAAAAAAAAAT+7///////////////9+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAgICAwMEBAUGBgcICQoLDA0ODxESExQWFxgaGxweHyEiIyUmKCkqLC0vMDE0Nz1HU2R5lPj////////////////fj3xqXVNNSklJSUlJSUlJSUlJSUlJSUlJSUpNU11qfI/f////////////////+JR5ZFNHPTc0MTAvLSwqKSgmJSMiIR8eHBsaGBcWFBMSEQ8ODQwLCgkIBwYGBQQEAwMCAgIBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAR9///////+OKQB8p2f//2SkfQYvk///////cRQAAAAAAAAAAAAAAAAAAAB7a/////////////////////////////////9MGAAAAgv//////////vgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAkLCggEAAAAAAAAAIP/////cAAAAAAAAAAAAAAAAAAAoP//////////////////////////////////////////////////nwAAAAAAAABU9P///////////////HEAAAAAAAAAAAAAAAAATvD///////////////95AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQICAgMDBAQFBQYHCAkJCgsNDg8QERIUFRYYGRocHR8gISMkJicoKistLi8xMjU6QUtaboPF/////////////////7SHdGNZUEtJSEhJSUlJSUlJSUlJSUlJSUhISUtQWWN0h7T/////////////////xYNuWktBOjUyMS8uLSsqKCcmJCMhIB8dHBoZGBYVFBIREA8ODQsKCQkIBwYFBQQEAwMCAgIBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKLP/////////28Ly///yw9v/////////sScAAAAAAAAAAAAAAAAAAAAAAC7D////////////////////////////////1AwAAAABjf/////////BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIf////dAAAAAAAAAAAAAAAAACfq///////////////////////////////////////////////////qJwAAAAAAJOL///////////////pxAAAAAAAAAAAAAAAAAAAATOr///////////////RDAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAgICAwMEBAUGBgcICQoLDA0ODxESExQWFxgaGxweHyEiIyUmKCkrLC0vMDE0NjxGU2N3j/L////////////////xlH9tXlNNSklISEhISEhISEhISEhISEhISEhJSk1TXm1/lPH////////////////yj3djU0Y8NjQxMC8tLCspKCYlIyIhHx4cGxoYFxYUExIRDw4NDAsKCQgHBgYFBAQDAwICAgEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACGbi////////////////////////4WQIAAAAAAAAAAAAAAAAAAAAAAAAAA1DbH58e3t7e3t7e3t7e3t7e3t7e3t7fn46AAAAAAAAUnJubm5yYh0AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIP//4sAAAAAAAAAAAAAAAAAW/////////////////////////////////////////////////////9ZAAAAAACM///////////////+cgAAAAAAAAAAAAAAAAAAAAAAT+7//////////////7sCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQICAgMDBAQFBQYHCAgJCgsMDg8QERIUFRYYGRocHR8gISMkJicpKistLjAxMjY5QEtabIK7/////////////////8qKd2VaUEtIR0dHSEhISEhISEhISEhISEhHR0dIS1BaZXeKyv////////////////+7gmxaS0A5NjIxMC4tKyopJyYkIyEgHx0cGhkYFhUUEhEQDw4MCwoJCAgHBgUFBAQDAwICAgEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABN80vv////////////////60XsTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGFuCgAAAAAAAAAAAAAAAAeZ/////////////////////////////////////////////////////5gHAAAAAMr//////////////HEAAAAAAAAAAAAAAAAAAAAAAAAATvD/////////////8w8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAgICAwMEBAUGBgcICQoLDA0ODxESExQWFxgaGx0eHyEiJCUnKCkrLC4vMDI0NjxFUmF1jO3////////////////8noJvYFVNSUhHR0dHR0dHR0dHR0dHR0dHR0dHR0hJTVVgb4Ke/P///////////////+2MdWFSRTw2NDIwLy4sKykoJyUkIiEfHh0bGhgXFhQTEhEPDg0MCwoJCAcGBgUEBAMDAgICAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMU4695f///////+W9jVELAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFcr/////////////////////////////////////////////////////yRQAAAAA0/////////////pxAAAAAAAAAAAAAAAAAAAAAAAAAAAATOr////////////3FgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQECAgMDAwQFBQYHCAgJCgsMDg8QERIUFRYYGRocHR8gIiMkJicpKiwtLjAxMzY5P0tZa4Cy/////////////////9+OemlbUUpHRkdHR0dHR0dHR0dHR0dHR0dHR0dHRkdKUVtpeo7f/////////////////7KAa1lLPzk2MzEwLi0sKiknJiQjIiAfHRwaGRgWFRQSERAPDgwLCgkICAcGBQUEAwMDAgIBAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA4kS+L//+JLJA4AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAf7f/////////////////////////////////////////////////////sHgAAAACl///////////+cgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAT+7//////////9UFAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAgICAwMEBAUGBgcICQoLDA0ODxESExQWFxgaGx0eICEiJCUnKCorLS4vMTI0NzxEUGF1jOX/////////////////s4VxYldOSUdGRkZGRkZGRkZGRkZGRkZGRkZGRkZGR0lOV2JxhbP/////////////////5Yx1YVBEPDc0MjEvLi0rKignJSQiISAeHRsaGBcWFBMSEQ8ODQwLCgkIBwYGBQQEAwMCAgIBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAV2f//2RUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACz3//////////////////////////////////////////////////////crAAAAAEX7/////////XEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAATvH/////////awAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQECAgMDAwQFBQYHCAgJCgsMDg8QERIUFRYYGRscHR8gIiMlJigpKywtLzAyMzU6QEpYaX+q//////////////////GTfWtdUkxIR0ZGRkZGRkZGRkZGRkZGRkZGRkZGRkZHSExSXWt9k/H/////////////////qn9pWEpAOjUzMjAvLSwrKSgmJSMiIB8dHBsZGBYVFBIREA8ODAsKCQgIBwYFBQQDAwMCAgEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABHK///KEQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMPf/////////////////////////////////////////////////////9y8AAAAAA3n+/////+5oAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAASN3//////54LAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAgICAwMEBAUGBgcICQoLDA0ODxESExQWFxkaGx0eICEjJCYnKSorLS4wMTM1NzxEUGBzid3/////////////////yYp1ZFlPSkdGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZHSk9ZZHWKyf/////////////////diXNgUEQ8NzUzMTAuLSsqKScmJCMhIB4dGxoZFxYUExIRDw4NDAsKCQgHBgYFBAQDAwICAgEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFLg4FIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAANnPb29fX19fX19fX19fX19fX19fX19fX19fX19fX19fX19fX19fX19vacDQAAAAAAAkyx496gNwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAI5DW6L1iCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQECAgIDAwQFBQYHBwgJCgsMDg8QERIUFRYYGRscHh8hIiQlJygqKywuLzEyNDY5QUpXaH6h/v////////////////yegm9gVU1IR0ZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkdITVVgb4Ke/P////////////////6hfmhXSkE5NjQyMS8uLCsqKCclJCIhHx4cGxkYFhUUEhEQDw4MCwoJCAcHBgUFBAMDAgICAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAgICAwMEBAUGBgcICQoLDA0ODxESExQWFxkaHB0eICEjJCYnKSosLS8wMjM2ODxFUF9yiNb/////////////////3o96aVtRSkdGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkdKUVtpeo/e/////////////////9aIcl9QRTw4NjMyMC8tLCopJyYkIyEgHh0cGhkXFhQTEhEPDg0MCwoJCAcGBgUEBAMDAgICAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQECAgIDAwQFBQYHBwgJCgsMDg8QERMUFRcYGRscHh8hIiQlJygqLC0vMDEzNDc6QEpXaHyc+/////////////////+zhnJiV05JR0ZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGR0lOV2JyhrP/////////////////+5x8aFdKQDo3NDMxMC8tLCooJyUkIiEfHhwbGRgXFRQTERAPDgwLCgkIBwcGBQUEAwMCAgIBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAApkdn09fX19fX19fX19dA5AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAgICAwMEBAUGBgcICQoLDA0ODxESExUWFxkaHB0fICIjJSYoKSstLjAxMzQ1OT1GUV9xh87/////////////////8JN+bF1STEhGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGSExSXWx+k/D/////////////////zodxX1FGPTk1NDMxMC4tKykoJiUjIiAfHRwaGRcWFRMSEQ8ODQwLCgkIBwYGBQQEAwMCAgIBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAS+f//////////////////+M8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMsCgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQECAgIDAwQEBQYHBwgJCgsMDg8QERMUFRcYGhsdHiAhIyQmJykrLC4vMTI0NTg7QUpXaHuX+P/////////////////Ji3dmWVBLSEdHR0ZGRkZGRkZGRkZGRkZGRkZGRkZGRkZHR0dIS1BZZneLyf/////////////////4l3toV0pBOzg1NDIxLy4sKyknJiQjISAeHRsaGBcVFBMREA8ODAsKCQgHBwYFBAQDAwICAgEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACnu/////////////////////+ZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPMhmAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAgICAwMEBAUFBgcICQoLDA0ODxESExUWGBkbHB4fISIkJScoKiwtLzAyMzU2Oj5GUF5xhsb//////////////////J+DcGFVTUlIR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0hJTVVhcIOf/P/////////////////GhnFeUEY+OjY1MzIwLy0sKignJSQiIR8eHBsZGBYVExIRDw4NDAsKCQgHBgUFBAQDAwICAgEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAlP///////////////////////+RGICEhISEhISEhISEhISEhISEhISEhIBQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABPV//xGAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQECAgIDAwQEBQYHBwgJCgsMDg8QERMUFRcYGhsdHiAiIyUmKCorLS4wMjM1Njk7QktXZ3uS8//////////////////ekHxqXVNMSUhISEdHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0hISElMU11qfJDe//////////////////OSe2dXS0I7OTY1MzIwLi0rKigmJSMiIB4dGxoYFxUUExEQDw4MCwoJCAcHBgUEBAMDAgICAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADa//////////////////////////Te39/f39/f39/f39/f39/f39/f39/eyJQwAAAAAAAAAAAAAAAAAAAAAAAAAAAOMUhVWk09HwAAAAAAAAAAAAAAAAAAAAAZtv///7QfAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAH8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAgICAwMEBAUFBgcICQoLDA0ODxESExUWGBkbHB4fISMkJicpKywuMDEzNDY3Oz5GUF9xhr3//////////////////7SIdWVZUUxJSEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISUxRWWV1iLT//////////////////72GcV9QRj47NzY0MzEwLiwrKScmJCMhHx4cGxkYFhUTEhEPDg0MCwoJCAcGBQUEBAMDAgICAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPT//////////////////////////////////////////////////////////+dRAAAAAAAAAAAAAAAAAAAAABhksNPo9fz/9+7dxYsyAwAAAAAAAAAAAAEXatT/////2U0AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABA/38AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQECAgIDAwQEBQYHBwgJCgsMDg8QERMUFhcZGhwdHyAiJCUnKSosLS8xMjQ2Nzo8QktYZ3qR7f/////////////////xlYFvYVZPSklJSUlJSUhISEhISEhISEhISEhISEhISEhISUlJSUlJSk9WYW+BlfH/////////////////7ZF6Z1hLQjw6NzY0MjEvLSwqKSclJCIgHx0cGhkXFhQTERAPDgwLCgkIBwcGBQQEAwMCAgIBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA9v///////////////////////////////////////////////////////////+YqAAAAAAAAAAAAAAAAACiN7P////////////////rATwkAAAAAAABArvP////////ndQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAH//vwAAAAAAAAAAAAAAAAAAAAAAAH+//////////////////////////////////78AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAH////////////////9/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAgICAwMEBAUFBgcICQoLDA0OEBESFBUWGBkbHR4gISMlJigqKy0vMDI0NTc5PEBGUV9whbX//////////////////8qNemlcU05LSkpKSUlJSUlJSUlJSUlJSUlJSUlJSUlJSUlJSUlKSkpLTlNcaXqNyv//////////////////tYVwX1FGQDw5NzU0MjAvLSsqKCYlIyEgHh0bGRgWFRQSERAODQwLCgkIBwYFBQQEAwMCAgIBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD1/////////////////////////////////////////////////////////////48AAAAAAAAAAAAAAA1+6///////////////////////tDoAAAAAafn//////////+2DAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABA////fwAAAAAAAAAAAAAAAAAAAABA/////////////////////////////////////78AAAAAAAAAAAAAAAAAAAAAAAAAAAAAf39/f39/f39/v////////////////79/f39/f39/f38AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQECAgIDAwQEBQYHBwgJCgsNDg8QEhMUFhcZGhweHyEiJCYnKSstLjAyMzU3ODs+Q0xXZ3qQ5v/////////////////8oYZzZVlRTUxLSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKS0xNUVllc4ah/P/////////////////mkHpnV0xDPjs4NzUzMjAuLSspJyYkIiEfHhwaGRcWFBMSEA8ODQsKCQgHBwYFBAQDAwICAgEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPX/////////////////////////////////////////////////////////////2QAAAAAAAAAAAAArwf//////////////////////////7WwDAEH5////////////7H8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAH////+/AAAAAAAAAAAAAAAAAAAAAL///////////////////////////////////////78AAAAAAAAAAAAAAAAAAAAAAAAAAAD//////////////////////////////////////////wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQICAwMEBAUFBgcICQoLDA0OEBESFBUXGBobHR8gIiMlJykqLC4wMTM1Njg6PEFHUV9wha7//////////////////96Tf25gV1BNTEtLS0tLS0tKSkpKSkpKSkpKSkpKSkpKSkpLS0tLS0tLTE1QV2Buf5Pe//////////////////+uhXBfUUdBPDo4NjUzMTAuLCopJyUjIiAfHRsaGBcVFBIREA4NDAsKCQgHBgUFBAQDAwICAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA9f/////////////////////////////////////////////////////////////zAAAAAAAAAAAAPN3//////////////////////////////z0CrP/////////////lbwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAED/////////fwAAAAAAAAAAAAAAAAAA////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAf////78AAAAAAAAAAAAAAAAAAAAAAAAAAP//////////////////////////////////////////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQECAgIDAwQEBQYHBwgJCgsNDg8QEhMVFhgZGxweICEjJSYoKiwtLzEzNDY4OTw/Q0xXZ3qP3///////////////////tot4aVxVUE5NTExMTExLS0tLS0tLS0tLS0tLS0tLS0tLS0tLTExMTExNTlBVXGl4i7b//////////////////9+PemdXTEM/PDk4NjQzMS8tLCooJiUjISAeHBsZGBYVExIQDw4NCwoJCAcHBgUEBAMDAgICAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD1//////////////////////////////////////////////////////////////UAAAAAAAAAADjj///////////////////////////////7KRTd/////////////9dPAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAED//////////////78AAAAAAAAAAAAAAAD///8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAf////78AAAAAAAAAAAAAAAAAAAAAAAAAf3////9/f39/f39/f39/f39/f39/f39/f39/////f38AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQICAwMDBAUFBgcICQoLDA0OEBESFBUXGBocHR8hIiQmJykrLS8wMjQ2Nzk7PkFIUV9vhKb+//////////////////GYhHNlWlRPTk1NTU1NTExMTExMTExMTExMTExMTExMTExMTExMTU1NTU1OT1RaZXOEmPH//////////////////qaEb19RSEE+Ozk3NjQyMC8tKyknJiQiIR8dHBoYFxUUEhEQDg0MCwoJCAcGBQUEAwMDAgIBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPX/////////////////////////////////////////////////////////////9QAAAAAAAAAk3//////////////////////79v3///////AgHuz/////////////wicAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP////////////+/QAAAAAAAAAAAAAAAAP///wAAQH9/f39/f39/f39/f39/f39/QAAAAAAAf////78AAAAAAAAAAAAAAAAAAAAAAAAAAP///wAAAAAAAAAAAAAAAAAAAAAAAAAAAAD///8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQECAgIDAwQEBQYGBwgJCgsNDg8QEhMVFhgZGx0eICIjJScpKiwuMDIzNTc5Oz1ARUxYZnqO2f//////////////////y5F9bmFZUlBPTk5OTk1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTk5OTk9QUllhbn2Ry///////////////////2Y56ZlhMRUA9Ozk3NTMyMC4sKiknJSMiIB4dGxkYFhUTEhAPDg0LCgkIBwYGBQQEAwMCAgIBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA9f/////////////////////////////////////////////////////////////1AAAAAAAACrr/////////////////////uDoQR8z//////CkR2v////////////+NDwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD///////+/QAAAAAAAAAAAAAAAAAAA////AABA//////////////////////9/AAAAAAAAf////78AAAAAAAAAAAAAAAAAAAAAAAAA////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAP///wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQICAgMDBAUFBgcICQoLDA0OEBETFBUXGRocHh8hIyQmKCosLS8xMzU3ODo8P0JIUl9wg6L7//////////////////ykindpX1dSUVBPT09PTk5OTk5OTU1NTU1NTU1NTU1NTU1OTk5OTk5PT09PUFFSV19pd4qk/P/////////////////7ooNwX1JIQj88Ojg3NTMxLy0sKigmJCMhHx4cGhkXFRQTERAODQwLCgkIBwYFBQQDAwICAgEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD1//////////////////////////////////////////////////////////////UAAAAAAABy/////////9yhrfT//////84SAAAAHuX/////XQCg/////////////jgBAAAAAAAAAAAAAAAAAAAAAAAAf///////////AAAAAAAAAAAAAAB/////vwAAAAAAAAAAAAAAAAAAAAD///8AAED//////////////////////38AAAAAAAAAf////78AAAAAAAAAAAAAAAAAAAAAAAD///8AAAAAAAAAAAAAAAAAAAAAAAAAAAAA////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQECAgIDAwQEBQYGBwgJCgsNDg8QEhMVFhgZGx0fICIkJicpKy0vMTI0Njg6PD1BRU5ZZ3qO0P//////////////////35aDc2ZcVlJRUVBQUE9PT09PT05OTk5OTk5OTk5OTk5OTk5PT09PT09QUFBRUVJWXGZzg5bf///////////////////QjnpnWU5FQT08Ojg2NDIxLy0rKScmJCIgHx0bGRgWFRMSEA8ODQsKCQgHBgYFBAQDAwICAgEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPX/////////////////////////////////////////////////////////////9QAAAAAAHuP///////+xHwAFRuT/////fgAAAAAAmP////9/AD/x//////////+pAQAAAAAAAAAAAAAAAAAAAAAAAAB///////////9AAAAAAAAAAAAAAAD///9AAAAAAAAAAAAAAAAAAAAAAP///wAAQP//////////////////////fwAAAAAAAAAAf////wAAAAAAAAAAAAAAAAAAAAAAAP///wAAAAAAAAAAAAAAAAAAAAAAAAAAAAD///8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQICAgMDBAUFBgcICQoLDA0OEBETFBYXGRocHiAhIyUnKSosLjAyNDY4OTs9QERKU19wg535//////////////////+4j31uYlpWU1JSUVFRUFBQUE9PT09PT09PT09PT09PT09PT09PUFBQUFFRUVJSU1ZaYm59j7j///////////////////mdg3BfU0pEQD07OTg2NDIwLiwqKSclIyEgHhwaGRcWFBMREA4NDAsKCQgHBgUFBAMDAgICAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA9f/////////////////////////////////////////////////////////////1AAAAAAB6////////7CgAAAAAdP3///95AAAAAACS////7ywAAGv2////////xR0AAAAAAAAAAAAAAAAAAAAAAAAAAH///////////38AAAAAAAAAAAAAAH//vwAAAAAAAAAAAAAAAAAAAAAA////AABA//////////////////////9/AAAAAAAAAAAA////AAAAAAAAAAAAAAAAAAAAAAAA////AAAAAAB///9/AAAAAH///38AAAAAAP///wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQECAgIDAwQEBQYGBwgJCgsNDg8QEhMVFhgaGx0fISIkJigqLC0vMTM1Nzk7PT9BRk5ZZ3mNyf//////////////////8ZyIeGpfWVVTU1NSUlJRUVFRUFBQUFBQUFBQUFBQUFBQUFBQUFBRUVFRUlJSU1NTVVlfaniInPH//////////////////8mNeWdZTkZBPz07OTc1MzEvLSwqKCYkIiEfHRsaGBYVExIQDw4NCwoJCAcGBgUEBAMDAgICAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD1//////////////////////////////////////////////////////////////UAAAAACt7///////+/DgAAAAA/8f///8MKAAAAFN3///+PAEQ6AEqy9P//2YoZAAAAAAAAAAAAAAAAAAAAAAAAAAAAgP//////5P//fwAAAAAAAAAAAAAAAP9AAAAAAAAAAAAAAAAAAAAAAAD///8AAED//////////////////////38AAAAAAAAAAAD///8AAAAAAAAAAAAAAAAAAAAAAAD///8AAAAAAH///38AAAAAf///fwAAAAAA////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQICAgMDBAQFBgcICQoLDA0OEBETFBYXGRscHiAiIyUnKSstLzEzNTY4Ojw+QURLVGBwg5n0///////////////////NlYJyZ19YVlRUVFNTU1JSUlFRUVFRUVFRUVFRUVFRUVFRUVFRUVFSUlJTU1NUVFRWWF9ncoKVzf//////////////////9JmDcGBUS0RBPjw6ODY1MzEvLSspJyUjIiAeHBsZFxYUExEQDg0MCwoJCAcGBQQEAwMCAgIBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPX/////////////////////////////////////////////////////////////9QAAAANM/////////9QVAAAAAFT7/////aQgCC27////3iYA2+NBAAAkNTYeAAAAAAAAAAAAAAAAAAAAAH8AAAAAAADA///////s//9/AAAAAQFBQAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAP///wAAQP//////////////////////fwAAAAAAAAAAAP///wAAAAAAAAAAAAAAAAAAAAAAAP///wAAAAAAf///fwAAAAB///9/AAAAAAD///8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAgIDAwQEBQUGBwgJCgsMDg8QEhMVFhgaGx0fISMkJigqLC4wMjQ2ODo8PkBDR05ZaHmNwv///////////////////KeOfW5kXVhXVVVVVFRTU1NTUlJSUlJSUlFRUVFRUVFRUlJSUlJSUlNTU1NUVFVVVVdYXWRufY6n/P//////////////////wo15aFlOR0NAPjw6ODY0MjAuLCooJiQjIR8dGxoYFhUTEhAPDgwLCgkIBwYFBQQEAwMCAgEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA9f/////////////////////////////////////////////////////////////1AAAAEpb//////////3YAAAAPuP////////To+P///+ktAGL///qdQRwLAAAAAAAAAAAAAAAAAAAAAABA////QUC/////7v///+z/////gAiQ////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA////AAAAv7+/v7+/v7+/v7+/v7+/v79/AAAAAAAAAAAA////AAAAAAAAAAAAAAAAAAAAAAAA////AAAAAAB///9/AAAAAH///38AAAAAAP///wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQICAgMDBAQFBgcICQoLDA0OEBETFBYXGRscHiAiJCYnKSstLzEzNTc5Oz0/QkVLVGFvgpjv///////////////////hmod4a2JcWFdXVlZVVVRUVFNTU1NTU1JSUlJSUlJSUlJSUlNTU1NTU1RUVFVVVlZXV1hcYmt4h5rh///////////////////vmIJvYVRLRUI/PTs5NzUzMS8tKyknJiQiIB4cGxkXFhQTERAODQwLCgkIBwYFBAQDAwICAgEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD1//////////////////////////////////////////////////////////////UAAAAsxv///////////JphasD/////////////////ZwBP4///////6LAMAAAAAAAAAAAAAAAAAAAAAL/////////////t//////////////////+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD///8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD///8AAAAAAAAAAAAAAAAAAAAAAAD///8AAAAAAH///38AAAAAf///fwAAAAAA////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAgICAwMEBQUGBwgJCgsMDg8QEhMVFhgaHB0fISMlJykqLC4wMjU3OTs9P0FESU9ZZ3iMuv///////////////////7uUgXNoYFxaWFhXV1ZWVVVVVFRUVFRTU1NTU1NTU1NTU1NTU1RUVFRUVVVVVlZXV1hYWlxgaHOBlLv///////////////////+6jHhnWU9JREE/PTs5NzUyMC4sKiknJSMhHx0cGhgWFRMSEA8ODAsKCQgHBgUFBAMDAgICAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPX/////////////////////////////////////////////////////////////9QAAAFXa/////////////////////////////////8IEHen/////////nAAAAAAAAAAAAAAAAAAAAAB////////////x7v///////+n///////////8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP///wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP///wAAAAAAAAAAAAAAAAAAAAAAAP///wAAAAAAf///fwAAAAB///9/AAAAAAD///8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQICAgMDBAQFBgcHCAkKDA0OEBETFBYXGRscHiAiJCYoKiwuMDI0Njg6PD5AQ0ZMVGBwgZfo///////////////////xoI19cGZgW1pZWVhYV1dWVlZVVVVVVFRUVFRUVFRUVFRUVFRUVFVVVVVWVlZXV1hYWVlaW2BmcH2NoPH//////////////////+iXgXBgVExGQ0A+PDo4NjQyMC4sKigmJCIgHhwbGRcWFBMREA4NDAoJCAcHBgUEBAMDAgICAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA9f/////////////////////////////////////////////////////////////1AAAAc+b////////////////////////////////6RQCZ//////////UtAAAAAAAAAAAAAAAAAAAAQP///+br////+P/////////////s///s7OT//78AAAAAAAAAAAAAAAAAAAAAAAAAAAAA////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA////AAAAAAAAAAAAAAAAAAAAAAAA////AAAAAAB///9/AAAAAH///38AAAAAAP///wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAgICAwMEBQUGBwgJCgsMDQ8QEhMVFhgaHB0fISMlJykrLS8xMzU3OTs9P0FESVBZZ3iMtP///////////////////8+Zh3hsZF9cW1paWVlYWFdXV1ZWVlZVVVVVVVVVVVVVVVVVVVVVVlZWVldXV1hYWVlaWltcX2RseIeZz////////////////////7SMeGdZUElEQT89Ozk3NTMxLy0rKSclIyEfHRwaGBYVExIQDw0MCwoJCAcGBQUEAwMCAgIBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAD1//////////////////////////////////////////////////////////////UAAACB7P///////////////////////////////6gAPPr/////////8BAAAAAAAAAAAAAAAAAAAAB////r////8ff////////////////s7P///////38AAAAAAAAAAAAAAAAAAAAAAAAAAAD///8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD///8AAAAAAAAAAAAAAAAAAAAAAAD///8AAAAAAH///38AAAAAf///fwAAAAAA////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQECAgMDBAQFBgYHCAkKCw0ODxESFBUXGRscHiAiJCYoKiwuMDI0Njg6PD9BREdMVGBvgZXh///////////////////8qpKBdGtjX11cW1taWllZWFhYV1dXVlZWVlZWVlZWVlZWVlZWVlZWV1dXWFhYWVlaWltbXF1fY2t0gZKq/P//////////////////4ZWBb2BUTEdEQT88Ojg2NDIwLiwqKCYkIiAeHBsZFxUUEhEPDg0LCgkIBwYGBQQEAwMCAgEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPX///////////////////////////j19fX1+P//////////////////////////9QAAAIDs///////////49f/////////////////7MADA///////////oDgAAAAAAAAAAAAAAAAAAQP///+v/////////smYzBjN4tP//////////5P///wAAAAAAAH8AAAAAAAAAAAAAAAAAAP///wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP///wAAAAAAAAAAAAAAAAAAAAAAAP///wAAAAAAf///fwAAAAB///9/AAAAAAD///8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAgICAwMEBAUGBwgJCgsMDQ8QERMVFhgaGx0fISMlJykrLS8xMzU3OTw+QEJFSVBaZ3eLq/7//////////////////+GejHxxaGJfXV1cXFtbWlpZWVlYWFhXV1dXV1dXVlZWVldXV1dXV1dYWFhZWVlaWltbXFxdXV9iaHF8jJ7h///////////////////+q4t3Z1pQSUVCQD48OTc1MzEvLSspJyUjIR8dGxoYFhUTERAPDQwLCgkIBwYFBAQDAwICAgEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAA9f///////////////////////91yHwoKCgofc93////////////////////////1AAAAcOX////////6jR0KWOL//////////////6EAUvv//////////5kAAAAAAAAAAAAAAAAAAAC//////////////58xAAAAAAAxtP///////+z/////fwAAAAAAv38AAAAAAAAAAAAAAAAA////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA////AAAAAAAAAAAAAAAAAAAAAAAA////AAAAAAB///9/AAAAAH///38AAAAAAP///wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQECAgIDAwQFBQYHCAkKCwwODxESFBUXGRocHiAiJCYoKiwuMDI0Njg7PT9BREZMVF9ugJXb////////////////////vJiHeG5nYmBeXl1dXFxbW1paWVlZWFhYWFhYV1dXV1dXV1dYWFhYWFhZWVlaWltbXFxdXV5eYGJnbniHmLz////////////////////blYBuX1RMRkRBPz07ODY0MjAuLCooJiQiIB4cGhkXFRQSEQ8ODAsKCQgHBgUFBAMDAgICAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAD1///////////////////////IIgAAAAAAAAAAI8r///////////////////////UAAABb3P///////58AAAAAQPn////////////3Lga3////////////SwAAAAAAAAAAAAAAAAAAAAB//////+H////XNwAAAAAAAAA3uf/////s////v0AAAAAAAH///wAAAAAAAAAAAAAAAAD///8AAAAAAAAAAAAAAAAAf39/fwAAAAAAAAAAAAAAAAD///8AAAAAAAAAAAAAAAAAAAAAAAD///8AAAAAAH///38AAAAAf///fwAAAAAA////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQICAwMEBAUGBgcICQoMDQ4QERMUFhgZGx0fISMlJykrLS8xMzU3OTw+QEJFSVBaZ3eKpvz///////////////////KjkYJ2bGZhYF9fXl5dXVxcW1taWlpZWVlZWVhYWFhYWFhYWFhZWVlZWVpaWltbXFxdXV5eX19gYWZsdoKRo/L///////////////////ymindnWlBJRUJAPjw5NzUzMS8tKyknJSMhHx0bGRgWFBMREA4NDAoJCAcGBgUEBAMDAgIBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAPX////////////////////67SsAAAAAAAAAAAAALO36////////////////////9QAAADDK///////9QwAAAAAAzf/////////WiUcARPz//////////90bAAAAAAAAAAAAAAAAAAAAAAAB/////////3wAAAAAAAAAAACH8f//7P///78AAAAAAAB//////wAAAAAAAAAAAAAAAP///wAAAAAAAAAAAAAAQL///////0AAAAAAAAAAAAAAAP///wAAAAAAAAAAAAAAAAAAAAAAAP///wAAAAAAf///fwAAAAB///9/AAAAAAD///8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAgIDAwQEBQYHCAkKCwwNDxASExUWGBocHh8hIyUnKSsuMDI0Njg7PT9BQ0dMVWBuf5TT////////////////////0J2LfXJqZWJhYGBfX15eXV1cXFtbW1paWlpZWlpaWlpaWlpaWllaWlpaW1tbXFxdXV5eX19gYGFiZWpyfYud0P///////////////////9OUf25gVUxHQ0E/PTs4NjQyMC4rKSclIyEfHhwaGBYVExIQDw0MCwoJCAcGBQQEAwMCAgEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAA9f/////////////////IZzAfAAAAAiAiIiACAAAAHzBoxv/////////////////1AAAAFaD///////1CAAAAAADM///////wbwcAAAC7////////////mAAAAAAAAAAAAAAAAAAAAAAAAABA///r////PgAAAAAAAAAAAETv////////AAAAAAC///////////9AAAAAAAAAAAAA////AAAAAAAAAAAAAED//////////wAAAAAAAAAAAAAA////AAAAAAAAAAAAAAAAAAAAAAAA////AAAAAAB///9/AAAAAH///38AAAAAAP///wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQICAgMDBAUFBgcICQoLDA4PERIUFRcZGxweICIkJigqLC4xMzU3OTw+QEJFSlBZZXaIofn///////////////////ytloZ5cGllY2JhYWBgX19eXl1dXFxcW1xcW1xdXV5fX19fXl1dXFtcXFtcXFxdXV5eX19gYGFhYmNlaXB5hpat/P//////////////////+aGIdmVZUEpFQkA+PDk3NTMxLiwqKCYkIiAeHBsZFxUUEhEPDgwLCgkIBwYFBQQDAwICAgEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAD1////////////////mgsAAAAAAABf3eDg3V4AAAAAAAAJmf////////////////UAAAAFW////////5wAAAAAPfn/////7kcAAAAAN/3///////////RIAAAAAAAAAAAAAAAAAAAAAAAAAED//+X///8SAAAAAAAAAAAAE/H///////8AAAAAAAAA//////+/AAAAAAAAAAAAAAD///8AAAAAAAAAAAAAv////////////wAAAAAAAAAAAAD///8AAAAAAAAAAAAAAAAAAAAAAAD///8AAAAAAH///38AAAAAf///fwAAAAAA////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAgICAwMEBQUGBwgJCgwNDhARExQWGBkbHR8hIyUnKSstLzE0Njg6PT9BQ0dMVF5tfpLM////////////////////4qGQgXZuaGVjY2JiYWFgYF9fXl5dXl1dXl9gYWNkZWZnZ2ZlZGNhYF9eXV1eXV5eX19gYGFhYmJjY2VobnaBkKHi////////////////////zJJ+bV5UTEdDQT89Ojg2NDEvLSspJyUjIR8dGxkYFhQTERAODQwKCQgHBgUFBAMDAgICAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAPb//////////////70GAAAAAAAAAKz/////rQAAAAAAAAAHvv//////////////9gAAAAAQ6v//////+ooXCVPg//////9rAAAAAACd////////////xwUAAAAAAAAAAAAAAAAAAAAAAAAAQP//7P///xEAAAAAAAAAAAAT8v//////vwAAAAAAAAAAf///QAAAAAAAAAAAAAAAAP///wAAAAAAAAAAAAD/////////////AAAAAAAAAAAAAP///wAAAAAAAAAAAAAAAAAAAAAAAP///wAAAAAAf///fwAAAAB///9/AAAAAAD///8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQECAgMDBAQFBgcHCAoLDA0PEBITFRYYGhweICIkJigqLC4wMjQ3OTs+QEJFSU9YZXSHnvT///////////////////++m4t9c21nZmRkY2NiYmFhYGBfYF9gYGFjZWdpbG5wcXJycXBubGlnZWNhYGBfYF9gYGFhYmJjY2RkZmdtc32Lm77////////////////////0nod0ZVhPSUVCQD47OTc0MjAuLCooJiQiIB4cGhgWFRMSEA8NDAsKCAcHBgUEBAMDAgIBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAA9P/////////////4NQAAAAUJAAAAyv/////LAAAACQUAAAA29//////////////zAAAAAACT//////////by/v//////yQ8AAAAAHuH///////////9qAAAAAAAAAAAAAAAAAAAAAAAAAAC/////////PgAAAAAAAAAAAET2///3////fwAAAAAAAAAA/78AAAAAAAAAAAAAAAAA////AAAAAAAAAAAAAP////////////8AAAAAAAAAAAAA////AAAAAAAAAAAAAAAAAAAAAAAA////AAAAAAB///9/AAAAAH///38AAAAAAP///wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQICAwMEBAUGBwgJCgsMDg8REhQVFxkbHB4gIiQmKCotLzEzNTg6PD5BQ0ZMU15sfZDE////////////////////8qaVhnpxbGdmZWVkZGNjYmJiYmFiY2RmaGtucXV4e36AgYGAfnt4dXFua2hmZGNiYWJiYmJjY2RkZWVmZ2xxeoaVpvL////////////////////EkH1sXlNMRkNBPjw6ODUzMS8tKigmJCIgHhwbGRcVFBIRDw4MCwoJCAcGBQQEAwMCAgEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAADZ/////////////5EAAAAMmLRgOJH4//////iRN2C0mAsAAACP/////////////9cAAAAAAC3s//////////////////+IAAAAAABo/v//////////5hMAAAAAAAAAAAAAAAAAAAAAAABA/////+z///+HAAAAAAAAAAAAfP///////////wAAAAAAAAB/QAAAAAAAAAAAAAAAAAD///8AAAAAAAAAAAAA/////////////wAAAAAAAAAAAAD///8AAAAAAAAAAAAAAAAAAAAAAAD///8AAAAAAH///38AAAAAf///fwAAAAAA////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQECAgIDAwQFBQYHCAkKCw0ODxESFBYYGRsdHyEjJScpKy0vMjQ2ODs9P0JFSE9YZHOGmu/////////////////////SoI+Bd3BraGdmZmVlZGRkZGRkZWdoa25ydnp/g4iLj5CSkpCPi4iDf3p2cm5raGdlZGRkZGRkZWVmZmdoa3B3gY+g0v///////////////////++ahnNkWE9IRUI/PTs4NjQyLy0rKSclIyEfHRsZGBYUEhEPDg0LCgkIBwYFBQQDAwICAgEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAJL////////////hIgAAAF/////r///////////r////YgAAACPh////////////kAAAAAAAAY3/////////////////+1YAAAAAA6X///////////99AAAAAAAAAAAAAAAAAAAAAAAAv//////n/////9c2AAAAAAAAAD/O///////s/////38AAAAAAAAAAAAAAAAAAAAAAAAAAP///wAAAAAAAAAAAAD///////////+/AAAAAAAAAAAAAP///wAAAAAAAAAAAAAAAAAAAAAAAP///wAAAAAAf///fwAAAAB///9/AAAAAAD///8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQICAgMDBAUFBgcICQoMDQ4QERMVFhgaHB4fISMmKCosLjAyNTc5Oz5AQkZLUl1qe4+8/////////////////////LCZin51bmppaGdnZmZmZmZnaGprbnF1en+Eio+Vm6C4w8nJw7igm5WPioR/enVxbmtqaGdmZmZmZmdnaGlqbnV+ipmw/P///////////////////7yPe2pdUktGQkA+Ozk3NTIwLiwqKCYjIR8eHBoYFhUTERAODQwKCQgHBgUFBAMDAgICAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAKe3//////////5YAAAAV3v/////////i4v/////////gFgAAAJf//////////+snAAAAAAAAF9H////////////////xQQAAAAAf4v//////////5B4AAAAAAAAAAAAAAAAAAAAAAABA/////////////7Q4AAAAAAA2tP/////////u////AAAAAAAAAAAAAAAAAAAAAAAAAAAA////AAAAAAAAAAAAAAD//////////0AAAAAAAAAAAAAA////AAAAAAAAAAAAAAAAAAAAAAAA////AAAAAAB///9/AAAAAH///38AAAAAAP///wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAgICAwQEBQYHBwgKCwwNDxASExUXGRocHiAiJCYoKiwvMTM1ODo8P0FESE5WY3KEmej////////////////////jpJOFenNuamlpaGloaGhqam1ucnV5fYOIj5acpsjs+/////////vsyKaclo+Ig315dXJubWpqaGhoaWhpaWpuc3qFk6Tj////////////////////6JmEcmNWTkhEQT88Ojg1MzEvLCooJiQiIB4cGhkXFRMSEA8NDAsKCAcHBgUEBAMCAgIBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAASub/////////cgAAAID////////MXCcnXM3///////+AAAAAdP/////////lSQAAAAAAAAAAQvP//////////////+s3AAAAAE3///////////9/AAAAAAAAAAAAAAAAAAAAAAAAAAB////d////7v///8x4MwYzeMz////2////9////38AAAAAAAAAAAAAAAAAAAAAAAAAAAD///8AAAAAAAAAAAAAAH///////79/AAAAAAAAAAAAAAD///8AAAAAAAAAAAAAAAAAAAAAAAD///8AAAAAAH///38AAAAAf///fwAAAAAA////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQECAgMDBAQFBgcICQoLDA4PERIUFRcZGx0fISMlJykrLS8xNDY4Oz0/QkVKUltpeo61/////////////////////8CejoJ4cWxra2pqa2tsbnBydXh9gYeNk5mhs9r5////////////////+dqzoZmTjYeBfXh1cnBubGtrampra2xxeIKOnsD/////////////////////tY56aVtSSkVCPz07ODY0MS8tKyknJSMhHx0bGRcVFBIRDw4MCwoJCAcGBQQEAwMCAgEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKJDY9PX19fVyAAAAXfn/////zhsAAAAAG8//////+V0AAABz9fX19fTYjicAAAAAAAAAAAAAXPz/////////////4yYAAAAAif//////////2hUAAAAAAAAAAAAAAAAAAAAAAAAAAAD////b5v///+z/////////////6//////z//+/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAP///wAAAAAAAAAAAAAAAAB/f39/AAAAAAAAAAAAAAAAAP///wAAAAAAAAAAAAAAAAAAAAAAAP///wAAAAAAAAAAAAAAAAAAAAAAAAAAAAD///8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQICAwMEBAUGBwgJCgsNDg8RExQWGBkbHR8hIyUnKSsuMDI0Nzk7PkBDR0xVYXCDl+L////////////////////yqZeJfnVwbWxsbG5ucHJ1eHyAhYqQl56nxer+//////////////////////7qxaeel5CKhYB8eHVycG5ubGxsbXB1fomXqfL////////////////////il4NwYVVMR0NAPjs5NzQyMC4rKSclIyEfHRsZGBYUExEPDg0LCgkIBwYFBAQDAwICAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAYJCgoKCgUAAAAASd7///5QAAAAAAAAUf7//95JAAAAAAUKCgoKCQYAAAAAAAAAAAAAAAAAZ/X////////////PCQAAAALG//////////9gAAAAAAAAAAAAAAAAAAAAAAAAAAAAAH//////////////////////2OP//////////0AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA////AAAAAAAAAAAAAAAAAAAAAAAA////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAP///wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAgIDAwQFBQYHCAkKDA0OEBETFRYYGhweICIkJigqLC4wMzU3Ojw+QURJUFpoeIys/v///////////////////9OikoV7c3Bub29xc3V5e4CEiY6Vm6Ox1/b/////////////////////////////9texo5uVjomEgHt5dXNxb29ucHN7hZKi0/////////////////////6sjHhoWlBJREE+PDo3NTMwLiwqKCYkIiAeHBoYFhUTERAODQwKCQgHBgUFBAMDAgIBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAdv//6yQAAAAAAAAl6///dgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAATOD//////////2kAAAAAFPP/////////swQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP/////////////k//////////////////9/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD///8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD///8AAAAAAAAAAAAAAAAAAAAAAAD///8AAAAAAAAAAAAAAAAAAAAAAAAAAAAA////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQICAgMDBAUGBgcICQsMDQ8QEhMVFxgaHB4gIiQmKCosLzEzNTg6PT9CRUtUX26Bldv////////////////////8sZyOgnp0cnJzdXh7f4OIjZOZoKfC5v3///////////////////////////////////3mwqegmZONiIN/e3h1c3JydHqCjpyx/P///////////////////9uVgW5fVEtFQj89Ojg1MzEvLCooJiQiIB4cGhgXFRMSEA8NDAsJCAcGBgUEAwMCAgIBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB3///pIwAAAAAAACTq//93AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJaf+//////+UAwAAAAA9/P///////+crAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQP///38A///////////r/////78Bwf//vwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP///wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP///wAAAAAAAAAAAAAAAAAAAAAAAP///wAAAAAAAAAAAAAAAAAAAAAAAAAAAAD///8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAgICAwQEBQYHCAkKCwwNDxASFBUXGRsdHiAiJCcpKy0vMTQ2ODs9QENHTlhmdoqn/P///////////////////+Onl4qAenZ2eHt+goeMkZedpLDT8///////////////////////////////////////////89OwpJ2XkYyHgn57eHZ2eoCKl6fj/////////////////////KeKdmZYTkdDQD07ODY0MS8tKyknJCIgHh0bGRcVFBIQDw0MCwoJCAcGBQQEAwICAgEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAASdz///9PAAAAAAAAUP///9xIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFO72trDWwAAAAAAAGb/////////agAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEAAAAAAAP///////+r//38AAAAAAEB/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA//////////////////////////////////////////////+/AAAAAAAAAAAAAAAAAAAAAAAA////////////////////////////////////vwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQECAgMDBAQFBgcICQoLDA4PERIUFhcZGx0fISMlJykrLTAyNDY5Oz5ARElSXmx/k9P/////////////////////xKOVioJ9fH2BhIqPlZqhqL7h/P////////////////////////////////////////////////zhvqihmpWPioSBfXx9goqVo8T/////////////////////05N/bF5SSURAPjs5NjQyMC0rKSclIyEfHRsZFxYUEhEPDgwLCgkIBwYFBAQDAwICAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFz2/////9AbAAAAABzR//////ZbAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAaGQAAAAAAAAAAh////////6MEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgP//////4P//fwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABA/////////////////////////////////////////////0AAAAAAAAAAAAAAAAAAAAAAAAB///////////////////////////////////9AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQICAwMEBAUGBwgJCgsNDg8RExQWGBkbHR8hIyUnKSwuMDI1Nzk8PkJGTFZjdIeg+f////////////////////Szo5aNhoSEiI2SmJ6lrs7v////////////////////////////////////////////////////////786upZ6Yko2IhISGjZajs/T////////////////////5oId0Y1ZMRkI+PDk3NTIwLiwpJyUjIR8dGxkYFhQTEQ8ODQsKCQgHBgUEBAMDAgIBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgv///////9BbExRc0v///////4IAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACi///////NEwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB///////////9/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB/v////////////////////////////////////////79/AAAAAAAAAAAAAAAAAAAAAAAAAAAA//////////////////////////////+/QAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAgIDAwQFBQYHCAkKCw0OEBETFBYYGhweHyEkJigqLC4wMzU3Ojw/QkdQW2p8kcz/////////////////////5bOmmpKPjpCVm6Kpu976//////////////////////////////////////////////////////////////reu6mim5WQjo+Smqaz5f/////////////////////MkXxqW1BHQj88Ojc1MzAuLCooJiQhHx4cGhgWFBMREA4NCwoJCAcGBQUEAwMCAgEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAV3//////////29//////////fFgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK//////5C4AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAH///////////0AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQECAgMDBAUFBgcICQoMDQ4QERMVFhgaHB4gIiQmKCosLzEzNTg6PEBDS1RhcYWc9P/////////////////////euKuinZqbn6Wtyuz/////////////////////////////////////////////////////////////////////7MqtpZ+bmp2iq7je//////////////////////SchXFhVEtDQDw6ODUzMS8sKigmJCIgHhwaGBYVExEQDg0MCgkIBwYFBQQDAwICAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABf////9f//////////9v///18AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAArf///+Q7AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAf///////////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQICAwMEBQYGBwgJCwwNDxASExUXGBocHiAiJCYoKi0vMTM2ODo9QUZOWWh6jsP//////////////////////9m+tK2pqau32ff///////////////////////////////////////////////////////////////////////////fZt6upqa20vtn//////////////////////8OOemhZTkZBPTo4NjMxLy0qKCYkIiAeHBoYFxUTEhAPDQwLCQgHBgYFBAMDAgIBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWewVYukf3//////ZEuV8GdBQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACN///YNwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQECAgIDAwQFBgcHCAoLDA0PEBIUFRcZGxweICIkJikrLS8xNDY4Oz5CSFJfb4KY7///////////////////////3se/u7jL6P7////////////////////////////////////////////////////////////////////////////////+6Mu4u7/H3v//////////////////////75iCb19SSEI+Ozg2NDEvLSspJiQiIB4cGxkXFRQSEA8NDAsKCAcHBgUEAwMCAgIBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADAAACyf/////IAQAAAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAC7HnRkAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQICAgMEBAUGBwgJCgsMDg8REhQVFxkbHR8hIyUnKSstLzI0Njk7P0RLV2V3i7r////////////////////////85Nvg9v////////////////////////////////////////////////////////////////////////////////////////bg2+T8////////////////////////uot3ZVdLRD87OTY0Mi8tKyknJSMhHx0bGRcVFBIRDw4MCwoJCAcGBQQEAwICAgEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACr/////6oAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAywZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAgICAwQEBQYHCAkKCwwODxESFBYXGRsdHyEjJScpKy0wMjQ2OTxARk9cbH+V6P/////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////olX9sXE9GQDw5NjQyMC0rKSclIyEfHRsZFxYUEhEPDgwLCgkIBwYFBAQDAgICAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGL19fX1YAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQECAgMDBAQFBgcICQoLDQ4PERIUFhcZGx0fISMlJykrLTAyNDY5PEJJVGJ0iLH///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////+xiHRiVElCPDk2NDIwLSspJyUjIR8dGxkXFhQSEQ8ODQsKCQgHBgUEBAMDAgIBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQICAwMEBAUGBwgJCgsNDg8RExQWGBkbHR8hIyUnKSstMDI0Nzo9Q0xZaXyS4f///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////+GSfGlZTEM9Ojc0MjAtKyknJSMhHx0bGRgWFBMRDw4NCwoJCAcGBQQEAwMCAgEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAgIDAwQFBQYHCAkKCw0OEBETFBYYGRsdHyEjJScpKy0wMjQ3Oj5GUF9whaj+/////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////qiFcF9QRj46NzQyMC0rKSclIyEfHRsZGBYUExEQDg0LCgkIBwYFBQQDAwICAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABcIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAH78/Pz8/Pz8/AIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAXrw8PDw8PB5AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABn3f/////dZwAAAAAAAAAAAAAAAAAAAAAduu2+YwYAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQECAgMDBAUFBgcICQoMDQ4QERMUFhgaGx0fISMlJykrLTAyNDY7QElWZXmO2f//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////2Y55ZVZJQDs2NDIwLSspJyUjIR8dGxoYFhQTERAODQwKCQgHBgUFBAMDAgIBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAphbbo//vSoGUEAAAAAAAAAAAAAAAAAAAAAAAAf///////////RAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAN+f////////kNAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGvv////////7GgAAAAAAAAAAAAAAAAAAA9T/////3FAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQICAwMEBQUGBwgJCgwNDhARExQWGBobHR8hIyUnKSstMDI0NzxDTVtsgqH7/////////////////////////////////////////////////////////////////////////ffw6urw9/3////////////////////////////////////////////////////////////////////////7oYJsW01DPDc0MjAtKyknJSMhHx0bGhgWFBMREA4NDAoJCAcGBQUEAwMCAgEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADePj//////////80uAAAAAAAAAAAAAAAAAAAAAAB+///////9//+BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABD0////////9BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABe//////////9eAAAAAAAAAAAAAAAAAAAr/////////70uAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAgIDAwQFBQYHCAkKDA0OEBETFBYYGhsdHyEjJScpKy0vMjQ4PUZSYXSK0P////////////////////////////////////////////////////////////////////7zyKqmpKKgoKKkpqrI8/7////////////////////////////////////////////////////////////////////QinRhUkY9ODQyLy0rKSclIyEfHRsaGBYUExEQDg0MCgkIBwYFBQQDAwICAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKMn//////Njr//////l9AgAAAAAAAAAADAAAAAAAAIb//////+T//30AAAAAAAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD/D////////wDwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGD//////////2AAAAAAAAAAAAAAAAAAAFv///////////yYFQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQECAgMDBAUGBgcICQsMDQ4QERMUFhgaGx0fISMlJykrLS8xNTg/SVdofJj4/////////////////////////////////////////////////////////////////ufBpZ+ZlZGOjYuLjY6RlZmfpcHn/v////////////////////////////////////////////////////////////////iYfGhXST84NTEvLSspJyUjIR8dGxoYFhQTERAODQwLCQgHBgYFBAMDAgIBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADLu////qDgKAAAdW+T///9wAAAAAAAAAAaZJCQEBBkkzf/9////7P//kSQPABIlYF8AAAAAAAAAAAAAAAAAAAZgsuP56ch8GwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP8P////////APAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAYP//////////YAAAAAAAAAAAAAAAAAAAaP/////////////wcwUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAndQnAAAAAAAAAAAAAAAAAAAp1p4AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQICAwMEBQYGBwgJCwwNDhARExQWGBkbHR8hIyUnKSstLzE0OUFNW2+Fxv//////////////////////////////////////////////////////////////+NewnpeQi4WBf3x6enp6fH+BhYuQl56w1/j//////////////////////////////////////////////////////////////8aFb1tNQTk0MS8tKyknJSMhHx0bGRgWFBMREA4NDAsJCAcGBgUEAwMCAgEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAy7v//51AAAAAAAAAAD57///YlAAAAAAAAWP///2Zl2P///+z////v/////58yrv///xIAAAAAAAAAAAAAAABG3v/////////2fgIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/w////////8A8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABg//////////9gAAAAAAAAAAAAAAAAAABo////////////////2k0AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJ3//+0xAAAAAAAAAAAAAAAAMO3//6EAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAgIDAwQFBgYHCAkLDA0OEBETFBYYGRsdHyEiJCYoKiwvMTU7RFFhdo7x////////////////////////////////////////////////////////////7MekmZKLhH56dXJvbWtra2ttb3J1en6Ei5KZpMfs////////////////////////////////////////////////////////////8Y52YVFEOzUxLywqKCYkIiEfHRsZGBYUExEQDg0MCwkIBwYGBQQDAwICAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMu7//+AgAAAAAAAAAAAAAKn//8QCAAAAABXX//////////z78f//////+v//////////pQAAAAAAAAAAAAAAZfz///3MsMDy////rwUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD/D////////wDwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGD//////////2AAAAAAAAAAAAAAAAAAAGj//////////////////7ssAAAAAAAAAAAAAAAAAAAAAAAAAACa/////+EqAAAAAAAAAAAAAC3i/////5kAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQECAgMDBAUGBgcICQsMDQ4QERMUFhgZGx0fICIkJigqLC4wNDxHVWd8rv3////////////////////////////////////////////////////////73rWelo6Gf3l0b2tnZGNhX19fX2FjZGdrb3R5f4aOlp613vv////////////////////////////////////////////////////////9rnxnVUc8NDAuLCooJiQiIB8dGxkYFhQTERAODQwLCQgHBgYFBAMDAgIBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADLu///gIAAAAAk3HwAAAAAAFOn//0cAAAAMqf//+Pn////98/D////////s//r///r69///KgAAAAAAAAAAAEb8//6XGgAAAAdn7v//kwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP8P////////APAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAYP//////////YAAAAAAAAAAAAAAAAAAAaP////////////////////yVFAAAAAAAAAAAAAAAAAAAAAAAAOf//////+4zAAAAAAAAAAAz7///////5QAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQICAwMEBQYGBwgJCwwNDhARExQWFxkbHB4gIiQmKCosLjE1PUlYbIPT/f/////////////////////////////////////////////////////yzqebkoqDe3VvamZiX1xaWVdWVlZWV1laXF9iZmpvdXuDipKbp87y//////////////////////////////////////////////////////3Tg2xYST01MS4sKigmJCIgHhwbGRcWFBMREA4NDAsJCAcGBgUEAwMCAgEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAy7v//4CAAAAuO+///0zoAAAAAcv//fAAAAFD///rq7v/6/Pn/////////////7/n57+/p///jGwAAAAAAAAAG3v/+ZAAAAAAAAAAm6P/+OAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/w////////8A8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABg//////////9gAAAAAAAAAAAAAAAAAABo///////////////////////vcAUAAAAAAAAAAAAAAAAAAAAAM+7//////+QvAAAAAAAALuP//////+81AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAgIDAwQFBgYHCAkLDA0OEBETFBYXGRscHiAiIyUnKSstMDU+Slxxjuz+//////////////////////////////////////////////////3kvJ+Xjod/eHNtZ2NfXFlXVVNTUlFRUVFSU1NVV1lcX2NnbXN4f4eOl5+85P3//////////////////////////////////////////////////uyOcVxKPjUwLSspJyUjIiAeHBsZFxYUExEQDg0MCwkIBwYGBQQDAwICAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMu7//+AgAAARzf//////+zEAAAA9//+vAAAMrf//6P////T5///w1sSzxN3w////8PD////1//+0AAAAAAAAAGD//5cAAAAAAAAAAABE//+zAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD/D////////wDwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGD//////////2AAAAAAAAAAAAAAAAAAAGj/////////////////////////2EsAAAAAAAAAAAAAAAAAAAAAKuD///////E5AAAAADfx///////iLQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQECAgMDBAUGBgcICQoMDQ4PERIUFRcZGhweHyEjJScpKy0wNkBOX3Sn9/////////////////////////////////////////////////fUrJuTioN8dm9qZWFcWldUU1FRUE9PT09PT09PUFFRU1RXWlxhZWpvdnyDipObrNT3////////////////////////////////////////////////96d0X05ANjAtKyknJSMhHx4cGhkXFRQSEQ8ODQwKCQgHBgYFBAMDAgIBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADLu///gIAAAEc3////J7v//xAAAAA7+/+EAAID////y////////5oEzDAAMQYPu////////9+r///80AAAAAAAAsv/9GgAAAAAAAAAAAADD//gNAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE7////////+8EAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAYP//////////YAAAAAAAAAAAAAAAAAAAaP///////////////////////////7gqAAAAAAAAAAAAAAAAAAAAL+3//////+o1AAAy5///////7S8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQICAwMEBQYGBwgJCgwNDg8REhQVFxgaHB0fISMkJigqLC82QE5hdsX9/////////////////////////////////////////////+rDoZePhoB4cmxnY15aWFVTUVBQTk5NTU1NTU1NTU1NTk5QUFFTVVhaXmNnbHJ4gIaPl6HD6v/////////////////////////////////////////////9xXZhTkA2LywqKCYkIyEfHRwaGBcVFBIRDw4NDAoJCAcGBgUEAwMCAgEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAy7v//4CAAABDM///7VQAX+f/6BgAACPz/6gAAhdn/////8f////dyEQAAAAAAEYLp//////bx///2vV0AAAAAAADi/80AAAAAAAAAAAAAAHn//zYAAAAAAAAAAAAAAAAAAAAAAAAPDw8PDx7x////////8R4PDw8PDwAAAAAAAAAAABpeYGBgYGBgYGCc//////////+cYGBgYGBgYGBeGgAAAABo//////////////////////////////uTEgAAAAAAAAAAAAAAAAAAJtv///////MsKvL//////90nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAgIDAwQFBgYHCAkKCw0ODxESExUWGBobHR8gIiQmJykrLjVATmF3y///////////////////////////////////////////+tqxm5OLg3x1cGlkYFxZVlNRUE9OTUxMTEtLS0tLS0tLS0tMTExNTk9QUVNWWVxgZGlwdXyDi5Obsdr6///////////////////////////////////////////Ld2FOQDUuKyknJiQiIB8dGxoYFhUTEhEPDg0LCgkIBwYGBQQDAwICAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMu7//+AgAAAQy///+1MAAAjv//4OAAA0//+3AAAAPpj////s////sxUAAAAAAAAAE6P5///28v//9WoRAAAAAAAAAPj/sQAAAAAAAAAAAAAAXP//TQAAAAAAAAAAAAAAAAAAAAAAc/Dw8PDw8P7////////+8PDw8PDvcAAAAAAAAABn+//////////////////////////////////////7ZwAAAGj////////////////////////////////tbQQAAAAAAAAAAAAAAAAALOr//////+jn///////rKwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQECAgMDBAUGBgcICQoLDA4PEBITFRYYGRscHiAhIyUnKSotND5NX3W+/v//////////////////////////////////////78qjl4+GgHhya2diXlpWVFJQT05NTEtLSkpJSUlJSEhISElJSUlKSktLTE1OT1BSVFZaXmJna3J4gIaPl6PK7////////////////////////////////////////r51X00+NC0qKSclIyEgHhwbGRgWFRMSEA8ODAsKCQgHBgYFBAMDAgIBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAADLu///gIAAAEMv///pSAAAAkf//2AAAAGb//4QAAAAAAKn///r///9bAAAAAAAAAAAAaO7///P///9jAAAAAAAAAAAA6v+/AAAAAAAAAAAAAABr//9BAAAAAAAAAAAAAAAAAAAAAAC6//////////////////////////+3AAAAAAAAAN3////////////////////////////////////////dAAAAaP//////////////////////////////////wRIAAAAAAAAAAAAAAAAAIdn/////////////2yUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQICAwMEBQUGBwgJCgsMDg8QERMUFhcZGhwdHyEiJCYoKSwyPEpdcqn6///////////////////////////////////94LebkoqDe3VuaGNfWlhVUlBPTkxMS0pKSUhISEdHR0ZGRkZGRkdHR0hISElKSktMTE5PUFJVWFpfY2hudXuDipKbt+D9///////////////////////////////////6qXJdSjwyLCkoJiQiIR8dHBoZFxYUExEQDw4MCwoJCAcGBQUEAwMCAgEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAy7v//4CAAAA/K///6UQAAAJD///9RAAAJ2f//UQAAAAAALf//5f///yMAAAAAAAAAAAAm8P///////wAAAAAAAAAAAADH//IHAAAAAAAAAAAAAKb//xsAAAAAAAAAAAAAAAAAAAAAACzg////////////////////////4SoAAAAAAAAA//////////////////////////////////////////8AAABo////////////////////////////////////1AIAAAAAAAAAAAAAAAAAKOj//////////+goAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAgIDAwQFBQYHCAkKCwwNDxAREhQVFxgaGx0eICIjJScpKzE6SFltl/X////////////////////////////////10KaWjoZ+d3BrZWBcWVZTUU9NTUtLSklJSEdHRkZFRUVEREREREREREVFRUZGR0dISUlKS0tNTU9RU1ZZXGBla3B3foaOlqbQ9f////////////////////////////////WXbVlIOjErKSclIyIgHh0bGhgXFRQSERAPDQwLCgkIBwYFBQQDAwICAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAMu7//+AgAAAPyf//+lAAAACR////jQAAAI///9kJAAAAAAAz///m////CQAAAAAAAAAAAAnx///////XAAAAAAAAAAAAAHz//2cAAAAAAAAAAAAc9v/SAAAAAAAAAAAAAAAAAAAAAAAAABfY/////////////////////9sZAAAAAAAAAAD//////////////////////////////////////////wAAAGj/////////////////////////////////////PQAAAAAAAAAAAAAAAAAAD9P////////SDQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQECAgMDBAUFBgcICQoLDA0ODxESExUWGBkbHB4fISMkJigqLzhDU2WF7v////////////////////////////7mvZuRiYF6c21nYl1ZVlNRT01MTEpJSUhIR0ZGRUREQ0NDQkJCQkJCQkJCQkNDQ0RERUZGR0hISUlKTExNT1FTVlldYmdtc3qBiZGbveb+////////////////////////////7oVlU0M4LyooJiQjIR8eHBsZGBYVExIRDw4NDAsKCQgHBgUFBAMDAgIBAQEBAAAAAAAAAAAAAAAAAAAAAAAAABrs///gIAAAAMD///pPAAAAkf///48AAABU/f/9OQAAAAAAAH////n///8iAAAAAAAAAAAAKPP///r//9w5AAAAAAAAAAAAG/b/7iYAAAAAAAAABbz//2QAAAAAAAAAAAAAAAAAAAAAAAAAACfg///////////////////jKgAAAAAAAAAAAP//////////////////////////////////////////AAAAaP////////////////////////////////////89AAAAAAAAAAAAAAAAAAAY1////////9kbAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQICAwMEBQUGBwgJCgsMDQ4PEBITFBYXGRobHR8gIiMlJyktND5MXXTJ/P////////////////////////jVqZWMhH12b2hjXlpWU1FPTUtLSUlISEdGRkVFRENDQkJBQUBAQEA/Pz8/QEBAQEFBQkJDQ0RFRUZGR0hISUlLS01PUVNWWl5jaG92fYSMlanV+P////////////////////////zJdF1MPjQtKSclIyIgHx0bGhkXFhQTEhAPDg0MCwoJCAcGBQUEAwMCAgEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAs///4CAAAAAc///6TwAAAJL///+PAAAAVPv//4sAAAAAABGX8P//8////2UAAAAAAAAAAABh/P//+////9aXAAAAAAAAAAAAfv//6EQAAAAAABy8///KBQAAAAAAAAAAAAAAAAAAAAAAAAAAABfY////////////////2xkAAAAAAAAAAAAA//////////////////////////////////////////8AAABo////////////////////////////////////1AIAAAAAAAAAAAAAAAAALu3//////////+8xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAgIDAwQEBQYHBwgJCgsMDg8QERMUFRcYGRscHh8hIiQmJysyOUZVZ4nj/v///////////////////+zDm4+Hf3dwamRfW1dTUE5MSkpJSEdHRkZFRUREQ0JCQUBAPz8+Pj4+PT09PT09Pj4+Pj8/QEBBQkJDRERFRUZGR0dISUpKTE5QU1dbX2RqcHd/h4+bw+z////////////////////+44lnVUY5MisnJiQiIR8eHBsZGBcVFBMREA8ODAsKCQgHBwYFBAQDAwICAQEBAQAAAAAAAAAAAAAAAAAAAAAAAFb///IiAAAAAACSzkgAAACS////jwAAAFT7///DCAAAAACFvf///+32////uhQAAAAAAAAAG67///////H///+gXQAAAAAAAAACr////8N5W2ym9v///5dHAAAAAAAAAAAAAAAAAAAAAAAAAAAAACfg/////////////+MqAAAAAAAAAAAAAADd////////////////////////////////////////3QAAAGj//////////////////////////////////8ESAAAAAAAAAAAAAAAAACTd/////////////+AoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQECAgMDBAQFBgYHCAkKCwwNDhAREhMVFhcZGhsdHiAhIyQmKi01P0tbb5no/P///////////////Nyvk4qBenNsZmFcV1NQTkxKSEhHRkZFRUREQ0NCQkFBQD8/Pj49PTw8PDs7Ozs7Ozs7PDw8PT0+Pj8/QEFBQkJDQ0RERUVGRkdISEpMTlBTV1xhZmxzeoGKk6/c/P///////////////OiZb1tLPzUtKiYkIyEgHh0bGhkXFhUTEhEQDg0MCwoJCAcGBgUEBAMDAgIBAQEBAAAAAAAAAAAAAAAAAAAAAAAAof//bQAAAAAAAAAAAAAAk////48AAABU+///wwwAAAAAAID/////9f/////3hRUAAAAAABOJ9P//////+PL///80AAAAAAAAAAAElP7//////////8qY//9/AAAAAAAAAAAAAAAAAAAAAAAAAAAAABfY///////////cGQAAAAAAAAAAAAAAAGf7//////////////////////////////////////tnAAAAaP///////////////////////////////+1tBAAAAAAAAAAAAAAAAAAt6///////3t3//////+0tAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQICAwMEBAUGBgcICQoLDA0ODxARExQVFxgZGxwdHyAiIyUnKzE3Qk9fcZLP8/7/////////8smcjYR8dG5nYVxXU09NS0lIRkZFREREQ0NCQkJBQEA/Pz4+PTw8Ozs6Ojo5OTk5OTk5OTk5Ojo6Ozs8PD0+Pj8/QEBBQkJCQ0NERERFRkZISUtNT1NXXGFnbnR8hI2cyfL//////////vPPknFfT0I3MSsnJSMiIB8dHBsZGBcVFBMREA8ODQwLCgkIBwYGBQQEAwMCAgEBAQEAAAAAAAAAAAAAAAAAAAAAAADT//8YAAAAAAAAAAAAAJT///+PAAAAVPv//8MMAAAAAAAADLT//+T////x///wnUUOAA5FnO////j////7+f//tAAAAAAAAAAAAAAAOLP4/////9NkBUf///9/AAAAAAAAAAAAAAAAAAAAAAAAAAAAACXf////////4yoAAAAAAAAAAAAAAAAAABpeYGBgYGBgYGCc//////////+cYGBgYGBgYGBeGgAAAABo//////////////////////////////uTEgAAAAAAAAAAAAAAAAAAI9z//////+8kIe7//////94mAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAgICAwQEBQUGBwgJCgoLDQ4PEBESExUWFxgaGxweHyEiJCYpLDI6RFFebYW46ff6/P3837KOhn52b2hiXFdTUE1KSEZERERDQ0JCQkFBQEBAPz8+Pj08PDs7Ojo5OTg4Nzc3Nzc3Nzc3Nzc3ODg5OTo6Ozs8PD0+Pj8/QEBAQUFCQkJDQ0REREZISk1QU1dcYmhvdn6GjrLf/P38+vfpuIVtXlFEOjIsKSYkIiEfHhwbGhgXFhUTEhEQDw4NCwoKCQgHBgUFBAQDAgICAQEBAQAAAAAAAAAAAAAAAAAAAAAAAPP/9QAAAAAAAAAAAACU////jwAAAFT7///DDAAAAAAAAAAAG///9OHq//r/7//54cu9y+H6///u/P////L//90bAAAAAAAAAAAAAAAAAAw3Tz8bAAAAAH////9+AAAAAAAAAAAAAAAPDw8PDw8PDw8LABbY/////9sZAAsPDw8PDw8PDw8AAAAAAAAAAAAAAAAAAGD//////////2AAAAAAAAAAAAAAAAAAAGj///////////////////////////+4KgAAAAAAAAAAAAAAAAAAACrq///////lLgAAKuH//////+wtAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQECAgIDAwQFBQYHCAgJCgsMDQ4PEBITFBUWGBkaGx0eICEiJCYqLTM7RFBbZ3SOpra9r5GDfXdwaGJdV1NPS0hGRUNCQkFBQUBAQD8/Pz4+Pj09PDw7Ozo6OTg4Nzc2NjY1NTU1NDQ0NDU1NTU2NjY3Nzg4OTo6Ozs8PD09Pj4+Pz8/QEBAQUFBQkJDRUZIS09TV11iaHB3fYORr722po50Z1tQRDszLSomJCIhIB4dGxoZGBYVFBMSEA8ODQwLCgkICAcGBQUEAwMCAgIBAQEBAAAAAAAAAAAAAAAAAAAAAAAAyf//IgAAAAAAAAABlf///48AAABU+///wwwAAAAAAAAAAAAAqf//9fj////6///////////e5/n//////P//YQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHf///9/AAAAAAAAAAAAevDw8PDw8PDw8OE3ACbg///hKAA34fDw8PDw8PDw8HkAAAAAAAAAAAAAAAAAYP//////////YAAAAAAAAAAAAAAAAAAAaP/////////////////////////YSwAAAAAAAAAAAAAAAAAAAAAi2///////8DQAAAAAMO7//////94mAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQICAgMDBAQFBgcHCAkKCwwNDg8QERITFBYXGBkbHB0eICEjJCcqLjM6QktVXWVscHJxb2tnYlxXUk5LR0VDQkFAQD8/Pj4+Pj49PT08PDw7Ozo6OTk4ODc3NjY1NTQ0MzMzMzIyMjIyMjMzMzM0NDU1NjY3Nzg4OTk6Ojs7PDw8PT09Pj4+Pj4/P0BAQUJDRUdLTlJXXGJna29xcnBsZV1VS0I6My4qJyQjISAeHRwbGRgXFhQTEhEQDw4NDAsKCQgHBwYFBAQDAwICAgEBAQEAAAAAAAAAAAAAAAAAAAAAAACY//+LAAAAAAAAAZb///+PAAAAVPv//8MMAAAAAAAAAAAAAAAV/////////////+f///////X4/////////6QIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHf///9/AAAAAAAAAAD5//////////////RFABfOzxgARPT/////////////+QAAAAAAAAAAAAAAAABg//////////9gAAAAAAAAAAAAAAAAAABo///////////////////////vcAUAAAAAAAAAAAAAAAAAAAAALOr//////+UuAAAAAAAAK+L//////+wvAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAgICAwMEBAUGBgcICQoKCwwNDg8QERMUFRYXGBobHB0fICEjJSgqLTI3PkVMUldaXFxbWFVRTElGQ0BAPj49PDw8PDw8PDw7Ozs7Ojo6OTk4ODc3NzY2NTQ0MzMyMjIxMTEwMDAwMDAwMDExMTIyMjMzNDQ1NjY3Nzc4ODk5Ojo6Ozs7Ozw8PDw8PDw8PT4+QEBDRklMUVVYW1xcWldSTEU+NzItKiglIyEgHx0cGxoYFxYVFBMREA8ODQwLCgoJCAcGBgUEBAMDAgICAQEBAAAAAAAAAAAAAAAAAAAAAAAAAD7+//1UAAAAAAmd////jwAAAFT7///DDAAAAAAAAAAAAAAAAABl////niv/////+v///+7/////2Cza///PEQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHb///9+AAAAAAAAAPT///////////////U6AAAAADnz///////////////0AAAAAAAAAAAAAAAAAGD//////////2AAAAAAAAAAAAAAAAAAAGj////////////////////8lRQAAAAAAAAAAAAAAAAAAAAAAADd///////wNAAAAAAAAAAAMu///////94AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAgIDAwQEBQUGBwgICQoLDA0ODxAREhMUFRYXGRobHB4fICEjJSYqLDE1OT5DR0lKS0lIR0NBPz08Ozo6Ojo6Ojo6Ojo5OTk5ODg4ODc3NjY2NTU0NDMzMjIxMTAwLy8vLi4uLi4uLi4uLi8vLzAwMTEyMjMzNDQ1NTY2Njc3ODg4ODk5OTk6Ojo6Ojo6Ojo6Ozw9P0FDR0hJS0pJR0M+OTUxLComJSMhIB8eHBsaGRcWFRQTEhEQDw4NDAsKCQgIBwYFBQQEAwMCAgEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAJf///+qWz9v2f///48AAABU+///wwwAAAAAAAAAAAAAAAAAAARfXyQPACQk////////6v//kSQZABokX44AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAH3///AaAAAAAAAA8P////////////////VxBwhy9v////////////////AAAAAAAAAAAAAAAAAAYP//////////YAAAAAAAAAAAAAAAAAAAaP//////////////////uywAAAAAAAAAAAAAAAAAAAAAAAAAAJv/////5i8AAAAAAAAAAAAALeP/////mwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQECAgMDBAQFBQYHBwgJCgsLDA0ODxAREhMUFhcYGRobHB4fICEjJCYpKy0xNDc5Oz09PT07Ojk3ODc4Nzc3Nzc3Nzc3Nzc3NzY2NjU1NTQ0NDMzMjIxMTEwMC8vLi4tLS0sLCwsLCwsLCwsLS0tLi4vLzAwMTExMjIzMzQ0NDU1NTY2Njc3Nzc3Nzc3Nzc3Nzc4Nzg3OTo7PT09PTs5NzQxLSspJiQjISAfHhwbGhkYFxYUExIREA8ODQwLCwoJCAcHBgUFBAQDAwICAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAADc////////////6GAAAAVPv//8MMAAAAAAAAAAAAAAAAAAAAAAQEAAAAAACO///////g//99AAAAAAAEDQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHbwNwAAAAAAAADw///////////////////w8P//////////////////8AAAAAAAAAAAAAAAAABg//////////9gAAAAAAAAAAAAAAAAAABo////////////////2k0AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJ3///M1AAAAAAAAAAAAAAAAMu7//6IAAAAAAAAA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AAAAAAAAAAAAAAAAAAAAAAAAAABhmQAAAAAAAACo/////////////////////////////////////6cAAAAAAAAACY3/////////////////////jQoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQICAgMDAwQEBAUFBgYHBwgICQkKCwsMDA0ODg8QEBESEhMUFBUWFxcYGRkaGhsbHBwcHB0dHR0dHR0dHR0dHR0dHRwcHBwcGxsbGhoaGRkZGBgYFxcXFhYWFRUVFRQUFBQUFBQUFBQUFBUVFRUWFhYXFxcYGBgZGRkaGhobGxscHBwcHB0dHR0dHR0dHR0dHR0dHRwcHBwbGxoaGRkYFxcWFRQUExISERAQDw4ODQwMCwsKCQkICAcHBgYFBQQEBAMDAwICAgEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAATf7/nAAAAAAAAKr/////////////////////////////////////qgAAAAAAAAei////////////////////////owYAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAgICAgMDAwQEBQUFBgYHBwgICQkKCgsMDA0NDg8PEBEREhMTFBUVFhYXGBgZGRkaGhobGxsbGxsbGxsbGxsbGxsbGhoaGhoZGRkYGBgXFxcWFhYVFRUUFBQTExMTExISEhISEhISEhITExMTExQUFBUVFRYWFhcXFxgYGBkZGRoaGhoaGxsbGxsbGxsbGxsbGxsbGxoaGhkZGRgYFxYWFRUUExMSEREQDw8ODQ0MDAsKCgkJCAgHBwYGBQUFBAQDAwMCAgICAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE39////mQAAAAAAqv////////////////////////////////////+qAAAAAAAAkf////////////66qOf/////////jwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQEBAgICAwMDBAQEBQUGBgYHBwgICQkKCgsMDA0NDg4PEBARERITExQVFRYWFxcXGBgYGRkZGRkZGhoaGhkZGRkZGRkZGBgYGBcXFxcWFhYVFRUUFBQTExMSEhIRERERERAQEBAQEBAQERERERESEhITExMUFBQVFRUWFhYXFxcXGBgYGBkZGRkZGRkZGhoaGhkZGRkZGRgYGBcXFxYWFRUUExMSEREQEA8ODg0NDAwLCgoJCQgIBwcGBgYFBQQEBAMDAwICAgEBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABM+v//////nAAAAACq/////////////////////////////////////6oAAAAAAEn/////////////jAUATOf/////////SQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQECAgICAwMDBAQEBQUGBgYHBwgICQkKCgsLDAwNDQ4PDxAQERESExMUFBUVFhYWFxcXFxcYGBgYGBgYGBgXFxcXFxcWFhYWFRUVFRQUFBMTExISEhIREREQEBAQDw8PDw8PDw8PDw8PDw8QEBAQEREREhISEhMTExQUFBUVFRUWFhYWFxcXFxcXGBgYGBgYGBgYFxcXFxcWFhYVFRQUExMSEREQEA8PDg0NDAwLCwoKCQkICAcHBgYGBQUEBAQDAwMCAgICAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAATv3/////////ngAAAKr////////////isN//////4LTh////////////qgAAAAAT2f////////////4VAAAAov/////////YEwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQICAgIDAwMEBAQFBQUGBgcHBwgICQkKCgsLDAwNDQ4ODw8QEBEREhITExQUFBUVFRUWFhYWFhYWFhYWFhYWFRUVFRUUFBQUExMTExISEhERERAQEBAPDw8ODg4ODg0NDQ0NDQ0NDQ0ODg4ODg8PDxAQEBARERESEhITExMTFBQUFBUVFRUVFhYWFhYWFhYWFhYWFhUVFRUUFBQTExISEREQEA8PDg4NDQwMCwsKCgkJCAgHBwcGBgUFBQQEBAMDAwICAgIBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEz6//////////9tAAAAqv/////////HWneOdlpEVF6Mj2VBu/////////+qAAAAAmX//////////////2oAACra//////////9kAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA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//9HAAADAAAAAAAAAAAAAAAACAAAL/////+qAAAAMvr///////////+GBQAd6f/////////////6MQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAQEBAQICAgICAgIDAwMDAwQEBAQEBAUFBQUFBgYGBgYHBwcHBwcICAgICAgICAgICAgICAgICAgIBwcHBwcHBwcGBgYGBgYFBQUFBQUEBAQEBAQDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMEBAQEBAQFBQUFBQUGBgYGBgYHBwcHBwcHBwgICAgICAgICAgICAgICAgICAgHBwcHBwcGBgYGBgUFBQUFBAQEBAQEAwMDAwMCAgICAgICAQEBAQEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAl///////////3Bo8+v//////////XQAAAAAAAAAAAAAAAACq/////0cAAA54YBEAAAAAAAAAOmALAAAz/////6oAAAALvv///////////0YAAFf//////////////70KAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAQEBAQICAgICAgIDAwMDAwMDBAQEBAQEBQUFBQUFBgYGBgYGBwcHBwcHBwcHBwcHBwcHBwcHBwcHBgYGBgYGBgYFBQUFBQUEBAQEBAQEAwMDAwMDAwMCAgICAgICAgICAgICAgICAwMDAwMDAwMEBAQEBAQEBQUFBQUFBgYGBgYGBgYHBwcHBwcHBwcHBwcHBwcHBwcHBwcGBgYGBgYFBQUFBQUEBAQEBAQDAwMDAwMDAgICAgICAgEBAQEBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAkf//////////6PP//////////2AAAAAAAAAAAAAAAAAAAKr/////4SsAAAJW3r6LbmZym7Q6AAAAPub/////qgAAAAJl///////////uHwAAgP///P//////////YwIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAQEBAQECAgICAgICAwMDAwMDAwMEBAQEBAQFBQUFBQUFBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBQUFBQUFBQUEBAQEBAQEBAMDAwMDAwMCAgICAgICAgICAgICAgICAgICAgICAgICAgMDAwMDAwMEBAQEBAQEBAUFBQUFBQUFBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBQUFBQUFBQQEBAQEBAMDAwMDAwMDAgICAgICAgEBAQEBAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAi/////////////////////9eAAAAAAAAAAAAAAAAAAAAqv//////+po6Ckj8/////////VAmVrb///////+qAAAAABPY/////////+8dAAAxk6Xu/////////9cSAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAQEBAQECAgICAgICAgIDAwMDAwMDAwQEBAQEBAQEBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQEBAQEBAQEBAMDAwMDAwMDAgICAgICAgICAgEBAQEBAQEBAQEBAQEBAgICAgICAgICAgMDAwMDAwMDBAQEBAQEBAQEBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQEBAQEBAQEAwMDAwMDAwMCAgICAgICAgIBAQEBAQEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAjv//////////////////YgAAAAAAAAAAAAAAAAAAAACq/////////////v///////////////////////6oAAAAAAEn//////////5UaAAAFc/f/////////RwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQEBAQEBAQEBAgICAgICAgICAgMDAwMDAwMDAwQEBAQEBAQEBAQEBQUFBQUFBQUFBQQEBAQEBAQEBAQEBAQEAwMDAwMDAwMDAwICAgICAgICAgIBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAgICAgICAgICAgMDAwMDAwMDAwMEBAQEBAQEBAQEBAQEBAUFBQUFBQUFBQUEBAQEBAQEBAQEBAMDAwMDAwMDAwICAgICAgICAgIBAQEBAQEBAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAi////////////////14AAAAAAAAAAAAAAAAAAAAAAKr/////////////////////////////////////qgAAAAAAAJD//////////8ytssL0/////////44AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAQEBAQEBAQECAgICAgICAgICAgMDAwMDAwMDAwMDBAQEBAQEBAQEBAQEBAQEBAQEBAQEAwMDAwMDAwMDAwMDAwICAgICAgICAgICAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAgICAgICAgICAgIDAwMDAwMDAwMDAwMDBAQEBAQEBAQEBAQEBAQEBAQEBAQEAwMDAwMDAwMDAwMCAgICAgICAgICAgEBAQEBAQEBAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAjv////////////9iAAAAAAAAAAAAAAAAAAAAAAAAqv////////////////////////////////////+qAAAAAAAABqH///////////////////////+iBgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAQEBAQEBAQEBAQICAgICAgICAgICAgIDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCAgICAgICAgICAgICAgEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAgICAgICAgICAgICAgIDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCAgICAgICAgICAgICAQEBAQEBAQEBAQEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAi///////////XgAAAAAAAAAAAAAAAAAAAAAAAACq/////////////////////////////////////6oAAAAAAAAACYz/////////////////////jAkAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAQEBAQEBAQEBAQEBAQICAgICAgICAgICAgICAgIDAwMDAwMDAwMDAwMDAwMDAwICAgICAgICAgICAgICAgICAgEBAQEBAQEBAQEBAQEBAQEBAQAAAAAAAAAAAAAAAAEBAQEBAQEBAQEBAQEBAQEBAQICAgICAgICAgICAgICAgICAgMDAwMDAwMDAwMDAwMDAwMDAgICAgICAgICAgICAgICAgEBAQEBAQEBAQEBAQEBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAjv///////2IAAAAAAAAAAAAAAAAAAAAAAAAAAI7///////////////////////////rR////////qgAAAAAAAAAABE/U////////////////004EAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQEBAQEBAQEBAQEBAQEBAQECAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAQEBAQEBAQEBAQEBAQEBAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAQEBAQEBAQEBAQEBAQEBAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgEBAQEBAQEBAQEBAQEBAQEBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAi/////9eAAAAAAAAAAAAAAAAAAAAAAAAAAAAOv3//////////////////////////0qy//////+qAAAAAAAAAAAAABlkt/f////////4t2MZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQECAgICAgICAgICAgICAgICAgICAgICAgIBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQECAgICAgICAgICAgICAgICAgICAgICAgIBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAkf//YAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAYfH/////////////////////////jAOR/////6oAAAAAAAAAAAAAAAAOM2CDlZSDXzIOAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAlHQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACTVEREREREREREREREREREREREQzAABt/P//qgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAArGQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABH8f+qAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAt4aoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQEBAQEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQEBAQEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAbegAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+return Phobia
