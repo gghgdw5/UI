@@ -169,6 +169,66 @@ local Freeze = table.freeze or function(t)
 	return t
 end
 
+local TableFind = table.find or function(list, value, init)
+	for i = init or 1, #list do
+		if list[i] == value then
+			return i
+		end
+	end
+	return nil
+end
+
+local TableClear = table.clear or function(list)
+	local keys = {}
+	for k in pairs(list) do
+		keys[#keys + 1] = k
+	end
+	for _, k in keys do
+		list[k] = nil
+	end
+	return list
+end
+
+local TableCreate = table.create or function(count, value)
+	local list = {}
+	for i = 1, count do
+		list[i] = value
+	end
+	return list
+end
+
+local TableClone = table.clone or function(list)
+	local copy = {}
+	for k, v in pairs(list) do
+		copy[k] = v
+	end
+	return setmetatable(copy, getmetatable(list))
+end
+
+local TableUnpack = table.unpack or unpack
+
+local function isColor3(value)
+	local kind = type(value)
+	if kind ~= "userdata" and kind ~= "table" then
+		return false
+	end
+	local ok, res = pcall(function()
+		return value.R ~= nil and value.G ~= nil and value.B ~= nil
+	end)
+	return ok and res == true
+end
+
+local function hasName(value)
+	local kind = type(value)
+	if kind ~= "userdata" and kind ~= "table" then
+		return false
+	end
+	local ok, res = pcall(function()
+		return value.Name ~= nil
+	end)
+	return ok and res == true
+end
+
 local Base64Decode = (function()
 	local chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/="
 	local lookup = {}
@@ -204,7 +264,7 @@ local function safeTextWidth(text, size)
 	local ok, w = pcall(function()
 		return game:GetService("TextService"):GetTextSize(text, size, Enum.Font.GothamBold, Vector2.new(4096, 96)).X
 	end)
-	if ok and typeof(w) == "number" and w > 0 then
+	if ok and type(w) == "number" and w > 0 then
 		return math.ceil(w)
 	end
 	return math.ceil(#tostring(text) * size * 0.62 + 8)
@@ -289,7 +349,7 @@ local spriteContent, sheetImage, pixels
 local windows = 0
 local hues = {}
 local function measureSpectrum()
-	local x, y, w, h = table.unpack(spriteRects.Hue)
+	local x, y, w, h = TableUnpack(spriteRects.Hue)
 	if not pixels then
 		for i = 1, w - 2 do
 			hues[i + 1] = Color3.fromHSV((i - 1) / (w - 2), 1, 1)
@@ -415,7 +475,7 @@ local function mask(name, rect, n)
 	end
 	ensureAlpha()
 	local rows = {}
-	local x0, y0, w, h = table.unpack(rect)
+	local x0, y0, w, h = TableUnpack(rect)
 	for row = 0, n - 1 do
 		local y1, y2 =
 			math.floor(row * h / n), math.max(math.floor(row * h / n), math.floor((row + 1) * h / n) - 1)
@@ -465,7 +525,7 @@ local function releaseSheet()
 		end)
 	end
 	pixels, sheetImage, spriteContent, alphaBuffer = nil, nil, nil, nil
-	table.clear(rowsCache)
+	TableClear(rowsCache)
 end
 
 local colored =
@@ -616,7 +676,7 @@ function Window:_paint(obj, phase, radius, ctrl, span)
 	local key = tostring(phase) .. "/" .. (if span then tostring(span) elseif radius then "panel" else "linear")
 	local palette = self._palettes[key]
 	if not palette then
-		palette = { Phase = phase, Span = span, Points = if span then table.create(9) else nil }
+		palette = { Phase = phase, Span = span, Points = if span then TableCreate(9) else nil }
 		self._palettes[key] = palette
 	end
 	local ink = { Palette = palette }
@@ -678,7 +738,7 @@ function Window:_refreshInk()
 end
 
 function Window:_accents()
-	table.clear(self._live)
+	TableClear(self._live)
 	if self.Visible then
 		if self.Main.Visible then
 			if self._brandGradient then
@@ -747,7 +807,7 @@ function Window:_advance(dt)
 end
 
 function Window:SetColorMode(mode)
-	if not table.find(modes, mode) then
+	if not TableFind(modes, mode) then
 		return
 	end
 	self.ColorMode = mode
@@ -1179,7 +1239,7 @@ function Window:_focus(section)
 	if not section.IsOpen then
 		return
 	end
-	local index = table.find(self._openPanels, section)
+	local index = TableFind(self._openPanels, section)
 	if index then
 		table.remove(self._openPanels, index)
 	end
@@ -1281,7 +1341,7 @@ function Module:Close()
 		self._expanded:Expand(false, true)
 	end
 	self.IsOpen = false
-	local index = table.find(win._openPanels, self)
+	local index = TableFind(win._openPanels, self)
 	if index then
 		table.remove(win._openPanels, index)
 	end
@@ -1503,7 +1563,7 @@ function Phobia.new(options)
 	pcall(function()
 	gui.Destroying:Connect(function()
 		releaseBlur(self)
-		table.clear(self._live)
+		TableClear(self._live)
 		windows -= 1
 		releaseSheet()
 		for _, conn in self._connections do
@@ -2089,7 +2149,7 @@ function Control:ShowWhen(source, expected)
 		if type(expected) == "function" then
 			self:SetVisible(expected(current) == true)
 		elseif source.Kind == "Multi" then
-			self:SetVisible(table.find(current, expected) ~= nil)
+			self:SetVisible(TableFind(current, expected) ~= nil)
 		else
 			self:SetVisible(current == expected)
 		end
@@ -2125,7 +2185,7 @@ function Control:Get()
 		return self.Key
 	end
 	if self.Kind == "Multi" then
-		return table.clone(self.Value)
+		return TableClone(self.Value)
 	end
 	return self.Value
 end
@@ -2229,7 +2289,7 @@ function Module:Slider(o)
 	local hit = button(ctrl.Row, "Drag", 5, 18, 288, 30)
 	hover(hit, knob, "Size", px(16, 16), px(19, 19))
 	local digits = 0
-	while digits < 6 and math.abs(step * 10 ^ digits - math.round(step * 10 ^ digits)) > 0.000001 do
+	while digits < 6 and math.abs(step * 10 ^ digits - MathRound(step * 10 ^ digits)) > 0.000001 do
 		digits += 1
 	end
 	local function format(value)
@@ -2242,7 +2302,7 @@ function Module:Slider(o)
 		if type(v) ~= "number" or v ~= v then
 			return nil
 		end
-		return math.clamp(min + math.round((v - min) / step) * step, min, max)
+		return math.clamp(min + MathRound((v - min) / step) * step, min, max)
 	end
 	ctrl._draw = function(v)
 		local ratio = (v - min) / (max - min)
@@ -2396,7 +2456,7 @@ local function dropdown(ctrl, o, options)
 			else value
 		resize()
 		for i, item in labels do
-			local checked = if multi then table.find(value, options[i]) ~= nil else options[i] == value
+			local checked = if multi then TableFind(value, options[i]) ~= nil else options[i] == value
 			item.TextColor3 = if checked then white else textColor
 			item.TextTransparency = if multi and not checked then 0.12 else 0
 		end
@@ -2429,7 +2489,7 @@ local function dropdown(ctrl, o, options)
 			choice.Activated:Connect(function()
 				if multi then
 					local copy = ctrl:Get()
-					local index = table.find(copy, name)
+					local index = TableFind(copy, name)
 					if index then
 						table.remove(copy, index)
 					else
@@ -2458,13 +2518,13 @@ function Module:Dropdown(o)
 			end
 			local selected = {}
 			for _, name in options do
-				if table.find(v, name) then
+				if TableFind(v, name) then
 					table.insert(selected, name)
 				end
 			end
 			return selected
 		end
-		return if table.find(options, v) then v else nil
+		return if TableFind(options, v) then v else nil
 	end
 	ctrl:Set(o.Default or (if multi then {} else options[1]), true)
 	assert(ctrl.Value ~= nil, "Invalid dropdown default")
@@ -2558,7 +2618,7 @@ function Control:SetOpacity(value, silent)
 	end
 end
 function Control:SetColor(col, opacity, silent)
-	if self.Kind ~= "ColorPicker" or typeof(col) ~= "Color3" then
+	if self.Kind ~= "ColorPicker" or not isColor3(col) then
 		return
 	end
 	local previous, alpha = self.Value, self.Opacity
@@ -2684,7 +2744,7 @@ function Module:ColorPicker(o)
 		end
 	end
 	ctrl._normalize = function(col)
-		return if typeof(col) == "Color3" then col else nil
+		return if isColor3(col) then col else nil
 	end
 	ctrl._draw = swatch
 	local function show(advanced)
@@ -2768,7 +2828,7 @@ function Module:ColorPicker(o)
 					local n = tonumber(text)
 					if n and n == n then
 						local c = ctrl.Value
-						local ch = math.clamp(math.round(n), 0, 255) / 255
+						local ch = math.clamp(MathRound(n), 0, 255) / 255
 						ctrl:Set(
 							Color3.new(
 								if name == "R" then ch else c.R,
@@ -2827,9 +2887,9 @@ function Module:ColorPicker(o)
 				alphaThumb.Position = UDim2.fromScale(ctrl.Opacity, 0.5)
 			end
 			inputs.Hex.Text = col:ToHex():upper()
-				.. (if ctrl.Opacity then string.format("%02X", math.round(ctrl.Opacity * 255)) else "")
+				.. (if ctrl.Opacity then string.format("%02X", MathRound(ctrl.Opacity * 255)) else "")
 			for _, k in { "R", "G", "B" } do
-				inputs[k].Text = tostring(math.round(col[k] * 255))
+				inputs[k].Text = tostring(MathRound(col[k] * 255))
 			end
 			refresh()
 		end
@@ -2910,7 +2970,7 @@ function HUD:_bindings(allowed)
 		pending[id] = nil
 		row.Active = true
 		count += 1
-		local shortcut = "[" .. (if typeof(key) == "EnumItem" then key.Name else tostring(key)) .. "]"
+		local shortcut = "[" .. (if hasName(key) then key.Name else tostring(key)) .. "]"
 		if row.Name.Text ~= name or row.Key.Text ~= shortcut then
 			row.Name.Text = name
 			row.Key.Text = shortcut
@@ -2994,13 +3054,13 @@ function HUD:_animateKeys(dt)
 	for _, row in self._rows do
 		local f = row.Progress
 		local height = 26 * f * f * (3 - 2 * f)
-		row.Box.Position = px(0, math.round(y))
-		row.Box.Size = UDim2.new(1, 0, 0, math.round(height))
+		row.Box.Position = px(0, MathRound(y))
+		row.Box.Size = UDim2.new(1, 0, 0, MathRound(height))
 		row.Name.TextTransparency = 1 - f
 		row.Key.TextTransparency = 1 - f
 		y += height
 	end
-	local size = px(math.round(self._width), 32 + math.round(y))
+	local size = px(MathRound(self._width), 32 + MathRound(y))
 	if self.Keybinds.Size ~= size then
 		self.Keybinds.Size = size
 		self:_fitKeys()
@@ -3013,7 +3073,7 @@ function HUD:_sync()
 	local show = self.Visible and (not self.Module or self.Module:Get())
 	local gameplay = show and (not self.Window.Visible or self.ShowInMenu)
 	local function selected(key)
-		return not self.Elements or table.find(self.Elements.Value, key) ~= nil
+		return not self.Elements or TableFind(self.Elements.Value, key) ~= nil
 	end
 	self._shown = show
 	self.Watermark.Visible = show and not self._hidden.Watermark and selected("Ватермарк")
@@ -3072,7 +3132,7 @@ end
 
 function HUD:SetPosition(name, position)
 	assert(self._scales[name], "Unknown HUD element")
-	assert(typeof(position) == "UDim2", "Expected a UDim2 position")
+	assert(position ~= nil and position.X ~= nil and position.Y ~= nil, "Expected a UDim2 position")
 	self._placed[name] = true
 	self[name].Position = position
 	self:_clampPosition(name)
@@ -3219,11 +3279,11 @@ function HUD:_step(dt)
 		if self._stats[1].Frame.Visible and player and player.GetNetworkPing then
 			local ok, result = pcall(player.GetNetworkPing, player)
 			if ok then
-				ping = math.round(result * 1000)
+				ping = MathRound(result * 1000)
 			end
 		end
 		self._stats[1].Value.Text = tostring(ping or "—")
-		self._stats[2].Value.Text = tostring(math.round(self._frames / self._seconds))
+		self._stats[2].Value.Text = tostring(MathRound(self._frames / self._seconds))
 		local p = root and root.Position
 		self._stats[3].Value.Text = if p
 			then string.format("%d %d %d", math.floor(p.X), math.floor(p.Y), math.floor(p.Z))
@@ -3447,7 +3507,7 @@ function Window:Import(str, silent)
 	self._start:Set(hex(state.fadeFrom) or a or self.From)
 	self._finish:Set(hex(state.fadeTo) or b or self.To)
 	self._fixed:Set(hex(state.fixed) or a or self.From)
-	self:SetColorMode(if table.find(modes, state.mode) then state.mode else "Theme")
+	self:SetColorMode(if TableFind(modes, state.mode) then state.mode else "Theme")
 	if a and b then
 		self:SetTheme(a, b)
 	end
@@ -3751,7 +3811,7 @@ local function profiles(win)
 			win:Notify("Профиль не найден", "Error")
 			return
 		end
-		table.remove(win._tiles, table.find(win._tiles, item.view))
+		table.remove(win._tiles, TableFind(win._tiles, item.view))
 		item.view.Frame:Destroy()
 		saved[id] = nil
 		win:_layout(false)
