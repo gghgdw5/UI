@@ -102,12 +102,18 @@ local function field(parent, name, x, y, w, h, size, placeholder)
 	})
 end
 local function tween(obj, props, duration, easing)
-	local anim = TweenService:Create(
-		obj,
-		TweenInfo.new(duration or 0.15, easing or Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-		props
-	)
-	anim:Play()
+	local ok, anim = pcall(function()
+		return TweenService:Create(
+			obj,
+			TweenInfo.new(duration or 0.15, easing or Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+			props
+		)
+	end)
+	if ok and anim then
+		pcall(function()
+			anim:Play()
+		end)
+	end
 	return anim
 end
 local function glow(obj, color, radius)
@@ -1055,13 +1061,22 @@ local function bounce(win, target, scale, show, instant)
 		target.Visible = true
 	end
 	local dir = if show then Enum.EasingDirection.Out else Enum.EasingDirection.In
-	TweenService
-		:Create(
-			scale,
-			TweenInfo.new(duration, Enum.EasingStyle.Back, dir),
-			{ Scale = if show then 1 else 0.06 }
-		)
-		:Play()
+	pcall(function()
+		TweenService
+			:Create(
+				scale,
+				TweenInfo.new(duration, Enum.EasingStyle.Back, dir),
+				{ Scale = if show then 1 else 0.06 }
+			)
+			:Play()
+	end)
+	if show and duration > 0 then
+		task.delay(duration + 0.06, function()
+			if not win._dead and win._pops[target] == token then
+				scale.Scale = 1
+			end
+		end)
+	end
 	if not show then
 		local function hide()
 			if not win._dead and win._pops[target] == token then
@@ -1156,6 +1171,19 @@ function Window:_backdrop(instant)
 		end)
 	end
 	self._dimTween = tween(self._dim, { BackgroundTransparency = transparency }, duration)
+	if duration > 0 then
+		task.delay(duration + 0.06, function()
+			if not self._dead then
+				pcall(function()
+					if self._blur then
+						self._blur.Enabled = intensity > 0
+						self._blur.Size = intensity
+					end
+					self._dim.BackgroundTransparency = transparency
+				end)
+			end
+		end)
+	end
 end
 
 function Window:SetBlur(amount)
