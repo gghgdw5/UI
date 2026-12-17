@@ -4182,11 +4182,9 @@ task.defer(function()
 	win:Notify("Phobia готов — RightShift открывает меню", "Info")
 end)
 
-task.spawn(function()
-	while win ~= nil and win._dead ~= true do
-		task.wait(2)
-	end
-end)
+while win ~= nil and win._dead ~= true do
+	task.wait(2)
+end
 return win
 
 end)
