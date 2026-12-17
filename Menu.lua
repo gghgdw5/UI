@@ -1,3 +1,4 @@
+local OK, RESULT = pcall(function()
 local Phobia = (function()
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
@@ -1495,9 +1496,14 @@ local function mountGui(gui, parent)
 		return
 	end
 	local player = Players.LocalPlayer
-	while not player do
+	local waited = 0
+	while not player and waited < 8 do
+		waited += 1
 		Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
 		player = Players.LocalPlayer
+	end
+	if not player then
+		error("[Phobia] Локальный игрок недоступен. Запускай скрипт как LocalScript в StarterPlayerScripts, а не как серверный Script", 0)
 	end
 	gui.Parent = player:WaitForChild("PlayerGui")
 end
@@ -4182,3 +4188,54 @@ task.spawn(function()
 	end
 end)
 return win
+
+end)
+
+if not OK then
+	local message = "[Phobia] Ошибка запуска: " .. tostring(RESULT)
+	print(message)
+	pcall(function()
+		local Players = game:GetService("Players")
+		local gui = Instance.new("ScreenGui")
+		gui.Name = "PhobiaError"
+		gui.ResetOnSpawn = false
+		gui.DisplayOrder = 999999
+		local mounted = pcall(function()
+			gui.Parent = game:GetService("CoreGui")
+		end)
+		if not (mounted and gui.Parent ~= nil) then
+			local lp = Players.LocalPlayer
+			local pg = lp and lp:FindFirstChild("PlayerGui")
+			if pg ~= nil then
+				gui.Parent = pg
+			end
+		end
+		local frame = Instance.new("Frame")
+		frame.Size = UDim2.fromOffset(620, 170)
+		frame.Position = UDim2.new(0.5, -310, 0, 12)
+		frame.BackgroundColor3 = Color3.fromRGB(28, 8, 10)
+		frame.BorderSizePixel = 0
+		frame.Parent = gui
+		local corner = Instance.new("UICorner")
+		corner.CornerRadius = UDim.new(0, 10)
+		corner.Parent = frame
+		local label = Instance.new("TextLabel")
+		label.Size = UDim2.new(1, -20, 1, -14)
+		label.Position = UDim2.fromOffset(10, 7)
+		label.BackgroundTransparency = 1
+		label.TextColor3 = Color3.fromRGB(255, 128, 128)
+		label.TextWrapped = true
+		label.TextXAlignment = Enum.TextXAlignment.Left
+		label.TextYAlignment = Enum.TextYAlignment.Top
+		label.TextSize = 13
+		label.Font = Enum.Font.Code
+		label.Text = message
+		label.Parent = frame
+		task.spawn(function()
+			task.wait(20)
+			gui:Destroy()
+		end)
+	end)
+	return
+end
+return RESULT

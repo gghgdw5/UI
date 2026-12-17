@@ -1494,9 +1494,14 @@ local function mountGui(gui, parent)
 		return
 	end
 	local player = Players.LocalPlayer
-	while not player do
+	local waited = 0
+	while not player and waited < 8 do
+		waited += 1
 		Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
 		player = Players.LocalPlayer
+	end
+	if not player then
+		error("[Phobia] Локальный игрок недоступен. Запускай скрипт как LocalScript в StarterPlayerScripts, а не как серверный Script", 0)
 	end
 	gui.Parent = player:WaitForChild("PlayerGui")
 end
